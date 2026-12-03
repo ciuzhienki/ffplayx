@@ -1,0 +1,7 @@
+{
+	"extends": [
+		// region TEMPLATE MANAGED
+		"./.config/biome.base.jsonc"
+		// endregion
+	]
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the architecture of a server, as uname -m reports it, such as x86_64 or aarch64, which a build for that server names in its own way, such as the target triple of Rust.
+#
+# usage: host-arch <host>
+#   host  an ssh destination, as scripts/deploy/ssh takes it, through the same RSYNC_RSH
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")" && pwd)/log
+log() { "$LOG" "$1" host-arch "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($# == 1)) || usage
+
+SSH=${RSYNC_RSH:-ssh}
+# shellcheck disable=SC2086 # RSYNC_RSH may hold a command with its options.
+read -r shell _ <<<"$SSH"
+# -T gives ssh no terminal: a RequestTTY in ~/.ssh/config would give one, which ends each line with CRLF.
+[[ ${shell##*/} != ssh ]] || SSH="$SSH -T"
+
+# Prints the user@address that ssh logs in as for <host>, without connecting; another remote shell has none to print, so it prints <host>.
+login() {
+  [[ ${shell##*/} == ssh ]] || {
+    echo "$1"
+    return
+  }
+  # shellcheck disable=SC2086 # SSH may hold a command with its options.
+  $SSH -G -- "$1" | awk '$1 == "user" { user = $2 } $1 == "hostname" { host = $2 } END { print user "@" host }'
+}
+
+# shellcheck disable=SC2086 # SSH may hold a command with its options.
+if ! answer=$($SSH "$1" uname -m); then
+  fail "cannot ask '$1' for its architecture (ssh logs in as $(login "$1"))"
+fi
+# A build fails on any other answer, such as one with a carriage return left in it.
+[[ $answer =~ ^[A-Za-z0-9_]+$ ]] || fail "'$1' gave '$answer' to uname -m, not an architecture"
+echo "$answer"

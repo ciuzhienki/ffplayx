@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Merges the latest version of the template with copier update, which takes the options given, then brings back each file that the update deleted though the project owns it: one without the mark of a managed file. Copier deletes a file that the template no longer has, even one that the project changed. Its --exclude keeps such a file too, but also keeps the template from creating an owned file that a later version adds. When the update changes nothing but the version of the template that .copier-answers.yml records, as one whose changes, breaking or not, reach none of the files of the project, it says so, with the command that records the version: a commit, or before the first release, an amend of the initial commit.
+#
+# With --recopy, for a template that rewrote its history, so that copier update cannot render the version that .copier-answers.yml records, or renders it again from a tag that moved and finds nothing to change, it runs copier recopy instead, which merges nothing and overwrites every managed file. It then brings back, in each file that has regions of the template, the lines of the project outside them: the regions come from the template, and each stretch after one from the project. A file whose regions differ in number from those it had keeps the template's alone, and the update says so.
+#
+# usage: update/template [--recopy] [<option of copier update or copier recopy>...]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/template "$2"; }
+cd "$ROOT"
+
+# The marks around a region of the template, as check/template finds them.
+START='^[[:space:]]*(#|//|<!--) region TEMPLATE MANAGED( -->)?$'
+END='^[[:space:]]*(#|//|<!--) endregion( -->)?$'
+# Whether a file has a region, and each of its regions an end.
+closed() {
+  awk -v start="$START" -v end="$END" '$0 ~ start { if (p) bad = 1; p = 1; n++ } p && $0 ~ end { p = 0 } END { exit bad || p || !n }' "$1"
+}
+# Prints the render of the template, $1, with the lines after each of its regions taken from the file of the project before, $2: the lines before the first region, as a shebang, come from the template, as check/template compares them. Fails when the two have regions of different numbers.
+splice() {
+  awk -v start="$START" -v end="$END" '
+    FNR == 1 { f++; n = 0; p = 0 }
+    !p && $0 ~ start { n++; p = 1 }
+    f == 1 && p { region[n] = region[n] $0 "\n" }
+    f == 1 && !p && !n { head = head $0 "\n" }
+    f == 2 && !p && n { after[n] = after[n] $0 "\n" }
+    p && $0 ~ end { p = 0 }
+    { count[f] = n }
+    END {
+      if (count[1] != count[2]) exit 1
+      printf "%s", head
+      for (i = 1; i <= count[1]; i++) printf "%s%s", region[i], after[i]
+    }' "$1" "$2"
+}
+
+main() {
+  # The mark that check/template finds a managed file by.
+  MARK='^(#|//|<!--) TEMPLATE MANAGED( -->)?$'
+
+  local recopy=false args=() arg
+  for arg in "$@"; do
+    if [[ $arg == --recopy ]]; then recopy=true; else args+=("$arg"); fi
+  done
+  if ! $recopy; then
+    copier update --trust --skip-answered "${args[@]}"
+  else
+    # Each file of the project with regions, as it is before the render, which overwrites it.
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    while IFS= read -r -d '' file; do
+      { [[ -f $file ]] && closed "$file"; } || continue
+      mkdir -p "$tmp/before/$(dirname "$file")"
+      cp "$file" "$tmp/before/$file"
+    done < <(git ls-files -z)
+    copier recopy --trust --skip-answered --overwrite "${args[@]}"
+    while IFS= read -r -d '' saved; do
+      file=${saved#"$tmp"/before/}
+      { [[ -f $file ]] && closed "$file"; } || continue
+      if splice "$file" "$saved" >"$tmp/spliced"; then
+        cmp -s "$tmp/spliced" "$file" || cat "$tmp/spliced" >"$file"
+      else
+        log W "takes $file from the template alone, since its regions differ in number from those the project had (hint: git diff $file, and bring back your lines outside the regions)"
+      fi
+    done < <(find "$tmp/before" -type f -print0)
+  fi
+  while IFS= read -r -d '' file; do
+    grep -Eq "$MARK" < <(git show "HEAD:$file" | head -n 3) && continue
+    git restore --source=HEAD --staged --worktree -- "$file"
+    log W "keeps $file, which the template no longer has, since the project owns it (hint: git rm it if the project no longer needs it)"
+  done < <(git diff --name-only --diff-filter=D -z HEAD)
+
+  # Only the line of the version changed, and no file came or went.
+  changed=$(git diff --name-only HEAD)
+  answers=$(git diff -U0 HEAD -- .copier-answers.yml | grep -E '^[-+][^-+]' | grep -v '^[-+]_commit:' || true)
+  if [[ $changed == .copier-answers.yml && -z $answers && -z $(git ls-files --others --exclude-standard) ]]; then
+    version=$(sed -n 's/^_commit: //p' .copier-answers.yml)
+    if git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1; then
+      record="git commit -qam 'chore: update the template to $version'"
+    else
+      record="git commit -qa --amend --no-edit"
+    fi
+    log I "$version of the template changes none of the files of the project (hint: $record)"
+  fi
+}
+main "$@"; exit

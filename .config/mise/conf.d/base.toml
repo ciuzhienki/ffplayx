@@ -1,0 +1,153 @@
+# TEMPLATE MANAGED
+[env]
+_.file = [".env", ".env.local"]
+
+[tools]
+bats = "latest"
+copier = "latest"
+dotenv-linter = "latest"
+# The conventional commits: commit-msg checks each message, and release and check:version compute the next version from those since the last tag.
+"github:convco/convco" = "latest"
+gitleaks = "latest"
+rumdl = "latest"
+shellcheck = "latest"
+shfmt = "latest"
+taplo = "latest"
+# The Python tools, `copier` among them, install through `uv`, which mise installs first.
+uv = "latest"
+vale = "latest"
+
+# Every task runs in Bash, which on Windows mise finds as Git Bash.
+[task_config]
+shell = "bash -o errexit -c"
+
+# Setup
+[tasks.init]
+description = "Enable the Git hooks and download the Vale styles; run once per clone"
+run = "scripts/init"
+
+[tasks."update:template"]
+description = "Merge the latest version of the template, keeping the owned files that it dropped, then resolve any conflicts; options after -- go to copier update, and --recopy renders it over the project instead, keeping the lines outside the managed regions"
+run = "scripts/update/template"
+
+[tasks."update:actions"]
+description = "Move the actions of the workflows that the project owns, or of template/ in the repository of the template, to the newest major versions that their repositories tag; --check only says which"
+run = "scripts/update/actions"
+
+# CI, which runs every check on every file; the pre-commit hook runs `fmt` and `lint` on the staged files.
+[tasks.ci]
+run = [
+  { task = "fmt" },
+  "git diff --exit-code",
+  { task = "lint" },
+  { task = "check" },
+  { task = "build" },
+  { task = "test" },
+  { task = "coverage" },
+]
+
+# Format
+[tasks.fmt]
+depends = ["fmt:*"]
+
+[tasks."fmt:md"]
+# Every run names .rumdl.toml, which `rumdl` would otherwise look for above the project too.
+run = "scripts/ls-files '*.md' | xargs -0 -r rumdl fmt --silent --config .rumdl.toml --"
+
+[tasks."fmt:sh"]
+run = "scripts/ls-files | xargs -0 -r shfmt -f=0 | xargs -0 -r shfmt -w -i 2 -s"
+
+[tasks."fmt:toml"]
+run = "scripts/ls-files '*.toml' | xargs -0 -r taplo fmt"
+
+# Lint, of the files that scripts/ls-files lists, without the network.
+[tasks.lint]
+depends = ["lint:*"]
+
+[tasks."lint:docs"]
+description = "Check that README.md and CONTRIBUTING.md keep their required layouts"
+run = "scripts/lint/docs"
+
+[tasks."lint:env"]
+run = "scripts/ls-files ':(glob)**/.env*' | xargs -0 -r dotenv-linter check"
+
+[tasks."lint:json"]
+run = "scripts/ls-files '*.json' | xargs -0 -r jq empty"
+
+[tasks."lint:license"]
+description = "Check that LICENSE.txt exists, added or not; the pre-commit hook requires it in the commit"
+run = "git ls-files --cached --others --exclude-standard --error-unmatch LICENSE.txt >/dev/null"
+
+[tasks."lint:links"]
+run = "scripts/ls-files '*.md' | xargs -0 -r scripts/lint/links"
+
+[tasks."lint:md"]
+run = "scripts/ls-files '*.md' | xargs -0 -r rumdl check --config .rumdl.toml --"
+
+[tasks."lint:sh"]
+run = "scripts/ls-files | xargs -0 -r shfmt -f=0 | xargs -0 -r -n 4 -P 8 shellcheck -x"
+
+[tasks."lint:size"]
+description = "Fail on a file past 500 lines, unless marked cohesive, or a directory other than the root past 30 files; a task of this name in mise.toml sets other limits"
+run = "scripts/lint/size"
+
+[tasks."lint:tasks"]
+description = "Fail on a task of the project past five lines of commands, or on a task from outside it that joins one of its groups"
+run = "scripts/lint/tasks"
+
+[tasks."lint:test-names"]
+run = "scripts/lint/test-names"
+
+[tasks."lint:toml"]
+run = "scripts/ls-files '*.toml' | xargs -0 -r taplo lint"
+
+[tasks."lint:vale"]
+run = "scripts/ls-files | xargs -0 -r scripts/lint/vale"
+
+# Check, of the whole project, which may build it or reach the network.
+[tasks.check]
+depends = ["check:*"]
+
+[tasks."check:history"]
+description = "Fail in a shallow clone, whose history check:version and check:secrets read only in part"
+run = "[[ $(git rev-parse --is-shallow-repository) == false ]] || { scripts/log E check:history 'the clone is shallow (hint: fetch the whole history, such as with fetch-depth: 0 of actions/checkout)'; exit 1; }"
+
+[tasks."check:secrets"]
+run = "gitleaks git --redact --no-banner --log-level warn"
+
+[tasks."check:template"]
+description = "Check that the files the template manages are unchanged"
+run = "scripts/check/template"
+
+[tasks."check:version"]
+description = "Check that every manifest has the version of the last release"
+run = "scripts/check/version"
+
+# Release
+[tasks.release]
+description = "Run ci, then set the next version from the conventional commits in every manifest, commit it, and tag it"
+run = "scripts/release"
+
+# Build. A group fails without a task to match, so a hidden task that does nothing stands in for a project that adds none.
+[tasks.build]
+depends = ["build:*"]
+
+[tasks."build:none"]
+hide = true
+run = "true"
+
+# Test
+[tasks.test]
+depends = ["test:*"]
+
+[tasks."test:sh"]
+run = "scripts/ls-files '*.bats' | xargs -0 -r bats"
+
+# Coverage
+[tasks.coverage]
+description = "Report the lines that the tests run, fail when they are fewer than the floor of the project, and warn when they are too few"
+depends = ["coverage:*"]
+
+[tasks."coverage:none"]
+hide = true
+run = "true"

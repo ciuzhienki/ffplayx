@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks that every relative link of the Markdown files points to a file or directory that exists. Links inside code are not links, so code blocks and code spans are skipped.
+#
+# usage: lint/links <file.md>...
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" lint/links "$2"; }
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($#)) || usage
+status=0
+while IFS=$'\t' read -r file line target; do
+  path=${target%%#*}
+  path=${path#<}
+  path=${path%>}
+  dir=.
+  [[ $file != */* ]] || dir=${file%/*}
+  [[ -z $path || $path =~ ^[a-z]+: || -e $dir/$path ]] && continue
+  log E "$file:$line: '$target' does not exist"
+  status=1
+done < <(
+  awk 'FNR == 1 { fence = 0 }
+    /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+    !fence {
+      gsub(/`[^`]*`/, "")
+      while (match($0, /\]\([^) ]+/)) {
+        printf "%s\t%d\t%s\n", FILENAME, FNR, substr($0, RSTART + 2, RLENGTH - 2)
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }' "$@"
+)
+exit "$status"

@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints a line in the plain-text log format that every program of the project follows, scripts or not; times an operation in that format; and prints the times of a process for such a line. The format is:
+#
+#   <time> <level> <operation>: <outcome> [(wall=<seconds>s cpu=<seconds>s)] [(hint: <hint>)]
+#
+# The time is the wall-clock time in ISO 8601, or a sequence identifier, such as #1250, where there is none. The level is E, W, I, or T, for Error, Warning, Info, and Trace, which only a debug build logs. An operation that takes noticeable time gives its wall-clock and CPU time, child processes included, as `log elapsed` prints them, and one of the standard outcomes: completed (I); still running (W) while it runs past its expected time, then completed, or completed late (W) when nothing could warn while it ran; and timed out (E). `log timed` runs a command so: it logs completed, or failed with the status of the command, which it exits with; still running once it passes the warning, while it goes on; and timed out once it passes the timeout, which ends it and every process that it started, and exits with 124, as timeout(1) does. The command keeps its own output; the lines go to the standard error. Structured logs carry the same as fields. For example:
+#
+#   2026-10-21T14:32:05Z E read config.json: unknown log level 'K'
+#   #1250 E read config.json: unknown log level 'K'
+#   2026-10-21T14:32:05Z I process data: completed (wall=12.4s cpu=8.1s)
+#   2026-10-21T14:32:05Z W generate report: still running (wall=30s cpu=10s) (hint: check the network)
+#
+# LOG_LEVEL, which the programs of the project read too, gives the least level that a line needs to print: error, warn, info, the default, trace, or off; any other value prints as info does.
+#
+# `log elapsed` prints the wall-clock time since a start and the CPU time of a process and of its descendants, those that ended included, as "wall=12.4s cpu=8.1s". Linux keeps the time of the children that each process reaped in /proc; the ps of BSD and macOS adds it with -S, which that of Linux ignores, to the second.
+#
+# usage: [LOG_LEVEL=<level>] log <level> <operation> <outcome>
+#        [LOG_LEVEL=<level>] log timed [-w <seconds>] [-t <seconds>] [-h <hint>] <operation> <command> [<argument>...]
+#        log elapsed <start> <pid>
+#   level  E, W, I, or T
+#   -w     warn after this many seconds (default: no warning)
+#   -t     end the command after this many seconds (default: no timeout)
+#   -h     the hint of the warning and of the timeout
+#   start  the time it began, as $EPOCHREALTIME, or as `date +%s` in a Bash without it
+#   pid    the process, such as $$ for the caller, or $BASHPID for a subshell, read before any $(...)
+set -euo pipefail
+
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+# Prints the line of <level> <operation> <outcome>, unless LOG_LEVEL leaves it out.
+line() {
+  case ${LOG_LEVEL:-info} in
+  off) return 0 ;;
+  error) [[ $1 == E ]] || return 0 ;;
+  warn) [[ $1 == [EW] ]] || return 0 ;;
+  trace) ;;
+  *) [[ $1 != T ]] || return 0 ;;
+  esac
+  printf '%s %s %s: %s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >&2
+}
+
+# Lists a process and its descendants.
+tree() {
+  ps -A -o pid= -o ppid= | awk -v root="$1" '{ parent[$1] = $2 } END { for (p in parent) { q = p; while (q != root && q in parent && q > 1) q = parent[q]; if (q == root) print p } }'
+}
+
+# Ends a process and the processes that it started, all of them listed before any ends.
+end_tree() {
+  local pids
+  pids=$(tree "$1")
+  # shellcheck disable=SC2086 # One argument for each process.
+  [[ -z $pids ]] || kill $pids 2>/dev/null || true
+}
+
+# Prints the times since <start> of <pid>.
+elapsed() {
+  local now pids pid cpu
+  now=${EPOCHREALTIME:-$(date +%s)}
+  pids=$(tree "$2")
+  if [[ -z $pids ]]; then
+    line E elapsed "no process $2"
+    return 1
+  fi
+  if [[ -d /proc/$2 ]]; then
+    # After the name, the fields 12 to 15 are utime, stime, cutime, and cstime, in clock ticks.
+    cpu=$(for pid in $pids; do
+      cat "/proc/$pid/stat" 2>/dev/null || true
+    done | awk -v hz="$(getconf CLK_TCK)" '{ sub(/.*\) /, ""); sum += $12 + $13 + $14 + $15 } END { printf "%.1f", sum / hz }')
+  else
+    cpu=$({ ps -S -o time= -p "$(paste -sd, - <<<"$pids")" 2>/dev/null || true; } | awk '{ n = split($1, a, ":"); if (a[1] ~ /-/) { split(a[1], d, "-"); a[1] = d[1] * 24 + d[2] } s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; sum += s } END { printf "%.1f", sum }')
+  fi
+  awk -v now="${now/,/.}" -v start="${1/,/.}" -v cpu="$cpu" 'BEGIN { printf "wall=%.1fs cpu=%ss\n", now - start, cpu }'
+}
+
+# Runs a command as an operation. It exits the script, so that its trap sees its variables.
+timed() {
+  local option OPTIND=1
+  warn='' timeout='' hint=''
+  while getopts w:t:h: option; do
+    case $option in
+    w) warn=$OPTARG ;;
+    t) timeout=$OPTARG ;;
+    h) hint=" (hint: $OPTARG)" ;;
+    *) usage ;;
+    esac
+  done
+  shift $((OPTIND - 1))
+  (($# >= 2)) || usage
+  operation=$1
+  shift
+
+  start=${EPOCHREALTIME:-$(date +%s)}
+  marker=$(mktemp)
+  helpers=()
+  trap 'for helper in "${helpers[@]}"; do end_tree "$helper"; done; rm -f "$marker"' EXIT
+  "$@" &
+  pid=$!
+  if [[ -n $warn ]]; then
+    (
+      sleep "$warn"
+      if kill -0 "$pid" 2>/dev/null; then
+        line W "$operation" "still running ($(elapsed "$start" "$pid"))$hint"
+      fi
+    ) &
+    helpers+=("$!")
+  fi
+  if [[ -n $timeout ]]; then
+    (
+      sleep "$timeout"
+      if kill -0 "$pid" 2>/dev/null; then
+        echo timed-out >"$marker"
+        line E "$operation" "timed out ($(elapsed "$start" "$pid"))$hint"
+        end_tree "$pid"
+      fi
+    ) &
+    helpers+=("$!")
+  fi
+  status=0
+  wait "$pid" || status=$?
+  # The helpers end before the last line, which they could otherwise interleave with.
+  for helper in "${helpers[@]}"; do
+    end_tree "$helper"
+  done
+  helpers=()
+  [[ ! -s $marker ]] || exit 124
+  # The command has ended, so its time is among the children of this script.
+  times=$(elapsed "$start" $$)
+  if ((status == 0)); then
+    line I "$operation" "completed ($times)"
+  else
+    line E "$operation" "failed ($times)"
+  fi
+  exit "$status"
+}
+
+# The first word names the mode; neither name is a level.
+case ${1:-} in
+timed)
+  shift
+  timed "$@"
+  ;;
+elapsed)
+  (($# == 3)) || usage
+  elapsed "$2" "$3"
+  ;;
+*)
+  (($# == 3)) && [[ $1 == [EWIT] ]] || usage
+  line "$@"
+  ;;
+esac

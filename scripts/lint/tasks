@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the tasks of mise. A task of the project runs at most five lines of commands, a command over several lines counting each, and a step that runs another task none: past that, its commands hold logic that belongs in a script, with a header and a usage line, which the task then runs. No task from outside the project, such as from the global configuration of mise, joins a group of the project's tasks by its name, as a task lint:x joins lint, since the group would then run it too; mise has no option that leaves out the global tasks alone.
+#
+# usage: lint/tasks
+set -euo pipefail
+
+# The most lines of commands that a task runs.
+MAX_LINES=5
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" lint/tasks "$2"; }
+cd "$(git rev-parse --show-toplevel)"
+
+tasks=$(mise tasks ls --json --hidden --include-global)
+# A step that runs another task holds no command, so it does not count.
+long=$(jq -r --arg root "$(pwd -P)/" --argjson max "$MAX_LINES" '.[] | select(.source | startswith($root)) |
+  {name, source: (.source | ltrimstr($root)), lines: ([(.run // [])[] | if type == "string" then rtrimstr("\n") | split("\n") | length else 0 end] | add // 0)} |
+  select(.lines > $max) | "\(.name) of \(.source) runs \(.lines) lines of commands, past \($max)"' <<<"$tasks")
+outside=$(jq -r --arg root "$(pwd -P)/" '.[] | select(.name | test("^(fmt|lint|check|build|test|coverage):")) | select(.source | startswith($root) | not) | "\(.name) of \(.source)"' <<<"$tasks")
+
+status=0
+if [[ -n $long ]]; then
+  while IFS= read -r task; do
+    log E "$task (hint: move them to a script under scripts/, which the task runs)"
+  done <<<"$long"
+  status=1
+fi
+if [[ -n $outside ]]; then
+  while IFS= read -r task; do
+    log E "$task joins a group of the project (hint: rename it there)"
+  done <<<"$outside"
+  status=1
+fi
+exit "$status"

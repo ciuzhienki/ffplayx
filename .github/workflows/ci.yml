@@ -1,0 +1,124 @@
+# region TEMPLATE MANAGED
+# endregion
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MISE_ENV: runner
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:latest
+    timeout-minutes: 90
+    env:
+      # The tests, the builds, and the instrumented builds fill the disk of the runner; debug information that keeps only the lines, which a panic needs to say where it happened, takes a fraction of the full.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # `sccache` keeps what `rustc` compiles between runs, in ~/.cache/sccache, which the cache below keeps; it cannot keep what Cargo compiles incrementally.
+      RUSTC_WRAPPER: sccache
+      SCCACHE_CACHE_SIZE: 3G
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # The tool cache of the runner, which the container mounts at /__t and leaves unused, holds several GB.
+      - name: Free the disk of the tool cache
+        run: |
+          rm -rf /__t/*
+          df -h /__w
+      # Some mirrors of Fedora send a package at a few hundred KiB/s, so that `chromium` alone can take minutes; `dnf` leaves a mirror that stays below 1 MiB/s for 10 s for the next one.
+      - name: Leave the slow mirrors of dnf
+        run: printf '[main]\nminrate=1M\ntimeout=10\nmax_parallel_downloads=10\n' >/etc/dnf/libdnf5.conf.d/90-ci.conf
+      # Git first, or the checkout is a tarball that `git ls-files` cannot list.
+      - run: dnf install -y --setopt=install_weak_deps=False git-core
+      - uses: actions/checkout@v7
+        with:
+          # check:version reads the last tag, and check:secrets every commit.
+          fetch-depth: 0
+      - name: Trust the checkout, which another user owns
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: scripts/setup/fedora
+      - run: |
+          scripts/setup/rust
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+      # A failed run keeps what it compiled too, so the next one starts where it stopped. The run of a tag, which publishes what it builds, restores no cache, which another run could have filled with code of its own.
+      - uses: actions/cache/restore@v6
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: |
+            ~/.cache/sccache
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-${{ github.sha }}
+          restore-keys: rust-
+      - uses: jdx/mise-action@v5
+        with:
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - run: mise run init
+      - run: mise run ci
+      - run: mise run smoke
+      - run: sccache --show-stats
+        if: always()
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: |
+            ~/.cache/sccache
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-${{ github.sha }}
+      - name: Keep the smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke
+          path: target/smoke.png
+          if-no-files-found: ignore
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: mise run package:web
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: dist/*.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `goreleaser` checks that the tag is at HEAD, among the tags before it.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: dist
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: cosign goreleaser
+          cache: false
+      - run: |
+          printf '%s\n' "$NOTES" >"$RUNNER_TEMP/notes.md"
+          goreleaser release --clean --release-notes "$RUNNER_TEMP/notes.md"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NOTES: >-
+            The web app, to serve at the root of a site with any static web server. The desktop packages are in the
+            releases of [ffplayx-packaging](https://github.com/ciuzhienki/ffplayx-packaging/releases).

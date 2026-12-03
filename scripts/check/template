@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the files of the template against what it renders, at the version and with the answers of .copier-answers.yml, rendered into an empty folder. Every one of them must exist. A file marked `TEMPLATE MANAGED` must be the same. In a file with regions, from `region TEMPLATE MANAGED` to `endregion` in a comment of its kind, the lines through the first region and every region must be the same, and the project may add lines elsewhere. A file that the project owns, which a second render over a stand-in leaves alone, only has to keep a region, since no update reaches it. A file that carries the mark but that the template no longer renders, as after a script moved, fails too.
+#
+# usage: check/template
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" check/template "$2"; }
+cd "$ROOT"
+ANSWERS=.copier-answers.yml
+
+fail() {
+  log E "$1"
+  exit 1
+}
+
+[[ -f $ANSWERS ]] || fail "$ANSWERS is missing (hint: the project does not come from the template)"
+# YAML quotes a commit whose short hash is all digits, which would read as a number.
+version=$(sed -nE "s/^_commit: (['\"]?)(.*)\1\$/\2/p" "$ANSWERS")
+src=$(sed -nE "s/^_src_path: (['\"]?)(.*)\1\$/\2/p" "$ANSWERS")
+if [[ $src =~ ^(https?://|ssh://|git@) ]] && ! git ls-remote --exit-code "$src" HEAD >/dev/null 2>&1; then
+  log W "cannot reach $src; skipping template check (hint: run check:template when online)"
+  exit 0
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+render() {
+  copier recopy --trust --defaults --overwrite --skip-tasks --quiet --vcs-ref "$version" "$1" ||
+    fail "cannot render the template at $version (hint: check the network; if the template rewrote its history, see Update the Project in its README)"
+}
+# The marks, in the comment syntax of the kind of a file: one for a whole file, in its first lines, and those around a region.
+MARK='^(#|//|<!--) TEMPLATE MANAGED( -->)?$'
+START='^[[:space:]]*(#|//|<!--) region TEMPLATE MANAGED( -->)?$'
+END='^[[:space:]]*(#|//|<!--) endregion( -->)?$'
+whole() { grep -Eq "$MARK" < <(head -n 3 "$1"); }
+regions() { awk -v start="$START" -v end="$END" '$0 ~ start { p = 1 } p; $0 ~ end { p = 0 }' "$1"; }
+# The lines through the first region, such as a shebang and the region that follows it.
+opening() { awk -v end="$END" '{ print } $0 ~ end { exit }' "$1"; }
+# Whether a file has a region, and each of its regions an end.
+closed() {
+  awk -v start="$START" -v end="$END" '$0 ~ start { if (p) bad = 1; p = 1; n++ } p && $0 ~ end { p = 0 } END { exit bad || p || !n }' "$1"
+}
+
+# Every file of the template, then which of them an update would keep: those that a render over a stand-in leaves alone.
+STAND_IN='the project owns this file'
+mkdir "$tmp/all" "$tmp/kept"
+cp "$ANSWERS" "$tmp/all/"
+render "$tmp/all"
+cp -R "$tmp/all/." "$tmp/kept/"
+while IFS= read -r -d '' path; do
+  [[ ${path#"$tmp"/kept/} == "$ANSWERS" ]] || printf '%s' "$STAND_IN" >"$path"
+done < <(find "$tmp/kept" -type f -print0)
+render "$tmp/kept"
+
+status=0
+error() {
+  log E "$1"
+  status=1
+}
+while IFS= read -r -d '' path; do
+  file=${path#"$tmp"/all/}
+  [[ $file != "$ANSWERS" ]] || continue
+  if [[ ! -f $file ]]; then
+    error "$file is missing (hint: restore it from Git)"
+    continue
+  fi
+  if [[ $(<"$tmp/kept/$file") == "$STAND_IN" ]]; then
+    closed "$file" || error "$file has no TEMPLATE MANAGED region (hint: restore it from Git, or give a file from before the template the comment lines region TEMPLATE MANAGED and endregion)"
+    continue
+  fi
+  if ! whole "$path" && closed "$path"; then
+    if [[ $(opening "$file") != "$(opening "$path")" || $(regions "$file") != "$(regions "$path")" ]]; then
+      error "$file differs in its managed regions from the template at $version (hint: keep each region as it is, and put project settings outside them)"
+    fi
+  elif ! cmp -s "$file" "$path"; then
+    error "$file differs from the template at $version (hint: change it in the template, or git checkout it)"
+  fi
+  [[ ! -x $path || -x $file ]] || error "$file is not executable as in the template (hint: chmod +x $file)"
+done < <(find "$tmp/all" -type f -print0)
+
+while IFS= read -r -d '' file; do
+  if [[ ! -f $file || -e $tmp/all/$file ]] || ! whole "$file"; then
+    continue
+  fi
+  error "$file is managed, but the template at $version no longer has it (hint: git rm it, or remove its TEMPLATE MANAGED line to keep it as the project's own)"
+done < <(scripts/ls-files)
+exit "$status"

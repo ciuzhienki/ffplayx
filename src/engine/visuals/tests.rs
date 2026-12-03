@@ -1,0 +1,217 @@
+use std::sync::Arc;
+use std::thread::sleep;
+use std::time::Duration;
+
+use super::*;
+use crate::engine::payload::{FRAME_KIND_VIDEO, LAYER_MODE_BARS_OPAQUE, LAYER_MODE_RECTS};
+use crate::viz::{Bars, Rdft};
+
+const QUERY: FrameQuery = FrameQuery {
+    width: 320,
+    height: 200,
+    screen_height: 1080,
+    show_video: false,
+    prefer_yuv: true,
+    last_video_seq: 0,
+};
+
+/// Records the settings that the host passes on.
+struct Spy(Arc<Mutex<Vec<String>>>);
+
+impl Visualizer for Spy {
+    fn window_len(&self, width: u32, _height: u32, _sample_rate: f32) -> usize {
+        width as usize
+    }
+
+    fn draw(&mut self, _samples: Samples<'_>, _elapsed: f64, _frame: &mut Frame) {}
+
+    fn set_reference_height(&mut self, height: Option<u32>) {
+        self.0.lock().unwrap().push(format!("height {height:?}"));
+    }
+
+    fn set_reference_rate(&mut self, rate: Option<f32>) {
+        self.0.lock().unwrap().push(format!("rate {rate:?}"));
+    }
+
+    fn reset(&mut self) {}
+}
+
+fn tap_with_tone() -> SampleTap {
+    let tap = SampleTap::new(48_000);
+    for i in 0..4096 {
+        let s = (i as f32 * 0.1).sin() * 0.5;
+        tap.push_frame(s, s);
+    }
+    tap
+}
+
+#[test]
+fn screen_height_propagates_and_bars_use_compact_vector_payload() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    host.set_layer("spectrogram", 0, Box::new(Rdft::new()));
+    host.set_layer("bars", 1, Box::new(Bars::new()));
+    host.set_screen_height(1080);
+    assert_eq!(host.screen_height(), Some(1080));
+
+    let (first, wait_ms) = host.next_payload(QUERY, true, &tap);
+    let first = first.expect("initial");
+    assert!(first[0] == FRAME_KIND_VISUALS && first.len() < 4096 && wait_ms > 0);
+    // An immediate re-poll inside the 20 ms period skips drawing and asks to wait.
+    let (skipped, skip_wait) = host.next_payload(QUERY, true, &tap);
+    assert!(skipped.is_none() && skip_wait > 0);
+    sleep(Duration::from_millis(25));
+    let (drawn, _) = host.next_payload(QUERY, true, &tap);
+    let drawn = drawn.expect("frame after 20 ms period");
+    assert_eq!((drawn[0], drawn[1]), (FRAME_KIND_VISUALS, 2));
+    host.set_next_video_due(Some(1.0 / 24.0));
+    let video = FrameQuery {
+        show_video: true,
+        ..QUERY
+    };
+    let (_, video_wait) = host.next_payload(video, true, &tap);
+    assert!(video_wait >= 25, "expected ~33 ms wait, got {video_wait}");
+}
+
+#[test]
+fn a_spectrogram_over_bars_sends_its_pixels_with_brightness_as_alpha() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    host.set_layer("bars", 0, Box::new(Bars::new()));
+    host.set_layer("spectrogram", 1, Box::new(Rdft::new()));
+    host.next_payload(QUERY, true, &tap);
+    sleep(Duration::from_millis(25));
+    let (drawn, _) = host.next_payload(QUERY, true, &tap);
+    let drawn = drawn.expect("frame after 20 ms period");
+    assert_eq!(drawn[1], 2);
+    assert_eq!(drawn[3], LAYER_MODE_BARS_OPAQUE);
+    // Each bar takes 13 bytes after the 13 of the layer's header.
+    let bars = usize::from(u16::from_le_bytes([drawn[13], drawn[14]]));
+    let next = 2 + 13 + bars * 13;
+    assert_eq!(&drawn[next..next + 2], [1, LAYER_MODE_RECTS]);
+    // The rectangle's pixels follow its 16-byte position: a lit pixel is opaque as it was bright, at full brightness.
+    let pixels = drawn[next + 13 + 16..].as_chunks::<4>().0;
+    assert!(pixels.iter().any(|p| p[3] > 0));
+    for p in pixels {
+        let brightest = p[..3].iter().copied().max().unwrap();
+        assert_eq!(brightest, if p[3] == 0 { 0 } else { 255 }, "{p:?}");
+    }
+}
+
+#[test]
+fn each_video_picture_is_sent_once() {
+    let host = VisualHost::new();
+    let tap = SampleTap::new(48_000);
+    let video = FrameQuery {
+        show_video: true,
+        prefer_yuv: false,
+        ..QUERY
+    };
+    assert_eq!(host.next_payload(video, true, &tap), (None, 0));
+    assert!(host.wants_video() && !host.prefer_yuv());
+    assert_eq!(host.target_video_size(), (320, 200));
+
+    let seq = host.next_video_seq();
+    host.publish_video_payload(seq, vec![FRAME_KIND_VIDEO, 1]);
+    let (picture, _) = host.next_payload(video, false, &tap);
+    assert_eq!(picture, Some(vec![FRAME_KIND_VIDEO, 1]));
+    assert_eq!(host.next_payload(video, false, &tap).0, None);
+
+    let seq = host.next_video_seq();
+    host.publish_video_payload(seq, vec![FRAME_KIND_VIDEO, 2]);
+    let seen = FrameQuery {
+        last_video_seq: seq,
+        ..video
+    };
+    assert_eq!(host.next_payload(seen, false, &tap).0, None);
+    host.clear_video();
+    assert_eq!(host.next_payload(video, false, &tap).0, None);
+
+    // Paused playback has no next picture to wait for.
+    host.set_next_video_due(Some(1.0));
+    assert_eq!(host.next_payload(video, false, &tap).1, 0);
+    host.set_next_video_due(Some(f64::NAN));
+    assert_eq!(host.next_payload(video, true, &tap).1, 0);
+}
+
+#[test]
+fn video_bounds_stay_within_a_sane_range() {
+    let host = VisualHost::new();
+    let tap = SampleTap::new(48_000);
+    let tiny = FrameQuery {
+        width: 1,
+        height: 1,
+        show_video: true,
+        ..QUERY
+    };
+    host.next_payload(tiny, false, &tap);
+    assert_eq!(host.target_video_size(), (64, 64));
+    let huge = FrameQuery {
+        width: 10_000,
+        height: 10_000,
+        ..tiny
+    };
+    host.next_payload(huge, false, &tap);
+    assert_eq!(host.target_video_size(), (3840, 2160));
+}
+
+#[test]
+fn layers_are_replaced_listed_and_removed_in_order() {
+    let host = VisualHost::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    host.set_screen_height(900);
+    host.set_layer("top", 2, Box::new(Spy(log.clone())));
+    host.set_layer("bottom", 1, Box::new(Spy(log.clone())));
+    host.set_layer("top", 3, Box::new(Spy(log.clone())));
+    assert!(host.has_layer("top") && host.has_layer("bottom"));
+
+    host.next_payload(QUERY, false, &SampleTap::new(48_000));
+    let stats = host.layer_stats(48_000.0);
+    let keys: Vec<_> = stats.iter().map(|s| (s.key.as_str(), s.window)).collect();
+    assert_eq!(keys, [("bottom", 320), ("top", 320)]);
+
+    log.lock().unwrap().clear();
+    host.set_screen_height(1080);
+    host.set_screen_height(0);
+    host.set_screen_height(720);
+    host.set_reference_rate(Some(44_100.0));
+    let calls = log.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        [
+            "height Some(720)",
+            "height Some(720)",
+            "rate Some(44100.0)",
+            "rate Some(44100.0)"
+        ]
+    );
+
+    host.remove_layer("top");
+    assert!(!host.has_layer("top"));
+    assert_eq!(host.layer_stats(48_000.0).len(), 1);
+}
+
+#[test]
+fn paused_layers_clear_once_and_restart_clears_again() {
+    let host = VisualHost::new();
+    let tap = SampleTap::new(48_000);
+    host.set_layer("spectrogram", 0, Box::new(Rdft::new()));
+    let (cleared, wait_ms) = host.next_payload(QUERY, false, &tap);
+    let cleared = cleared.expect("a new layer clears its canvas");
+    assert_eq!(
+        (cleared[1], cleared[3], cleared[12]),
+        (1, LAYER_MODE_RECTS, 1)
+    );
+    assert_eq!(wait_ms, 0);
+    assert_eq!(host.next_payload(QUERY, false, &tap), (None, 0));
+
+    host.restart_layers();
+    assert!(host.next_payload(QUERY, false, &tap).0.is_some());
+    // A hidden canvas has nothing to draw, yet clears what it showed.
+    let hidden = FrameQuery {
+        width: 0,
+        height: 0,
+        ..QUERY
+    };
+    assert!(host.next_payload(hidden, false, &tap).0.is_some());
+}

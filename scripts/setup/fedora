@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Installs the system packages that building, testing, and checking the player need on Fedora, as on a fresh machine or in the container of CI: the native libraries of the desktop player, Chromium for the browser tests, `ffmpeg` for the media of the tests and, with `python3`, of the smoke test, what the scripts run, and `rustup`, from which scripts/setup/rust installs the toolchain. FFmpeg comes from ffmpeg-free-devel, or from the ffmpeg-devel of RPM Fusion when that is installed. `bindgen` loads libclang, and asks the `clang` program where its own headers, such as limits.h, are: libclang alone does not find them. The prebuilt `dx` needs OpenSSL 3, which Fedora keeps beside OpenSSL 4 in openssl3-libs.
+#
+# usage: setup/fedora
+set -euo pipefail
+
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" setup/fedora "$2"; }
+
+(($# == 0)) || {
+  log E "takes no arguments (usage: setup/fedora)"
+  exit 1
+}
+packages=(
+  gcc clang pkgconfig libxdo-devel
+  'pkgconfig(libavcodec)' 'pkgconfig(libavfilter)' 'pkgconfig(libavformat)'
+  'pkgconfig(libavutil)' 'pkgconfig(libswscale)' 'pkgconfig(alsa)' 'pkgconfig(openssl)'
+  'pkgconfig(gtk+-3.0)' 'pkgconfig(libsoup-3.0)' 'pkgconfig(javascriptcoregtk-4.1)'
+  'pkgconfig(webkit2gtk-4.1)'
+  chromium ffmpeg-free python3 openssl3-libs rustup
+  git-core curl diffutils findutils jq tar xz
+)
+# CI runs as root in a container without sudo.
+sudo=()
+((EUID == 0)) || sudo=(sudo)
+"${sudo[@]}" dnf install -y --setopt=install_weak_deps=False "${packages[@]}"

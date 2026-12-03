@@ -1,0 +1,11 @@
+# TEMPLATE MANAGED
+[tools]
+node = "lts"
+"npm:axe-core" = "latest"
+"npm:stylelint" = "latest"
+
+[tasks."lint:stylelint"]
+run = "scripts/ls-files '*.css' | xargs -0 -r stylelint --allow-empty-input"
+
+[tasks."test:js"]
+run = "scripts/ls-files '*.test.js' '*.test.mjs' '*.test.cjs' | xargs -0 -r node --test"

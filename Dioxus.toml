@@ -1,0 +1,5 @@
+[application]
+name = "ffplayx"
+
+[web.app]
+title = "FFplayx"

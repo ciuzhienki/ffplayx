@@ -1,0 +1,17 @@
+# TEMPLATE MANAGED
+extends: existence
+message: "Use '%s' only in parentheses; in running text write 'for example', 'that is', or 'and so forth'"
+nonword: true
+tokens:
+  - '(?<!\()\b(?:e\.g|i\.e|etc|viz)\.'
+tests:
+  - name: fires
+    input: >
+      It works e.g. here.
+    want: |
+      1:10:House.latin:Use 'e.g.' only in parentheses; in running text write 'for example', 'that is', or 'and so forth'
+
+  - name: clean
+    input: >
+      It works (e.g., here).
+    want: ""

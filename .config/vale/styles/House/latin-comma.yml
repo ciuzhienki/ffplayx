@@ -1,0 +1,18 @@
+# TEMPLATE MANAGED
+extends: existence
+message: "Put a comma after '%s'"
+nonword: true
+# American English punctuates "e.g." and "i.e." as if they were spelled out.
+tokens:
+  - '\((?:e\.g|i\.e)\.(?!,)'
+tests:
+  - name: fires
+    input: >
+      It works (e.g. here).
+    want: |
+      1:10:House.latin-comma:Put a comma after '(e.g.'
+
+  - name: clean
+    input: >
+      It works (e.g., here).
+    want: ""

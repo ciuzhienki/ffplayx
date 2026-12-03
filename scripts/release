@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Runs every check on every file with `mise run ci`, then tags the next version, which `convco` computes from the conventional commits since the last v<version> tag: a fix raises the patch, a feature the minor, and a breaking change the major; before 1.0.0, as Cargo reads a version, a feature or a fix raises the patch and a breaking change the minor. Other types release nothing. Each scripts/version/<module> first sets its manifest to that version, and the change is committed as "chore: release v<version>". The first release only tags the initial commit, because main has no other commit before it, so the manifests there must already have the version, which check:version checks.
+#
+# A repository of packages, with an upstream.env, tags instead v<version>-<release> from UPSTREAM_REF and PACKAGE_RELEASE; it sets no manifest, so it commits nothing.
+#
+# usage: release
+set -euo pipefail
+
+ROOT=$(git rev-parse --show-toplevel)
+# The scripts beside this one, found before any cd.
+DIR=$(cd "$(dirname "$0")" && pwd)
+LOG=$DIR/log
+log() { "$LOG" "$1" release "$2"; }
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+
+(($# == 0)) || fail "release takes no arguments"
+start=${EPOCHREALTIME:-$(date +%s)}
+[[ $(git symbolic-ref -q --short HEAD || true) == main ]] || fail "not on main (hint: git switch main)"
+# ci checks the files not yet added too, so the tree holds only what HEAD holds.
+[[ -z $(git status --porcelain) ]] || fail "uncommitted or untracked files (hint: commit or remove them first)"
+released=0
+git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 && released=1
+if [[ -f upstream.env ]]; then
+  # It sets the UPSTREAM_ variables alone.
+  # shellcheck source=/dev/null
+  . ./upstream.env
+  [[ $UPSTREAM_REF =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+    fail "UPSTREAM_REF is $UPSTREAM_REF, not a release tag (hint: mise run update:upstream)"
+  version=${BASH_REMATCH[1]}
+  [[ ${PACKAGE_RELEASE:-} =~ ^[1-9][0-9]*$ ]] || fail "PACKAGE_RELEASE is missing or invalid in upstream.env"
+  tag=v$version-$PACKAGE_RELEASE
+  # The packages have no manifest to set.
+  released=0
+else
+  # Before any tag, 0.1.0.
+  version=$(convco version --bump) || fail "convco cannot compute the next version"
+  tag=v$version
+fi
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  log I "nothing to release since $tag"
+  exit 0
+fi
+mise run ci || fail "mise run ci fails (hint: fix the checks, then commit and release again)"
+
+if ((released)); then
+  shopt -s nullglob
+  # A module that fails leaves the others set, so the tracked files go back on any failure.
+  trap 'git reset -q --hard HEAD' EXIT
+  for module in scripts/version/*; do
+    "$module" "$version"
+  done
+  git add -u
+  git diff --cached --quiet || git commit -qm "chore: release $tag"
+  trap - EXIT
+fi
+git tag -a "$tag" -m "$tag"
+log I "$tag: completed ($("$DIR/log" elapsed "$start" $$)) (hint: git push --follow-tags)"

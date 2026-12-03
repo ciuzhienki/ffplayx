@@ -1,0 +1,21 @@
+# TEMPLATE MANAGED
+extends: capitalization
+message: "Table header '%s' should use title case"
+scope: table.header
+match: $title
+style: Chicago
+tests:
+  - name: fires
+    input: |
+      | Mean score | Good Header |
+      |---|---|
+      | a | b |
+    want: |
+      1:3:House.table-header:Table header 'Mean score' should use title case
+
+  - name: clean
+    input: |
+      | Mean Score | Good Header |
+      |---|---|
+      | a | b |
+    want: ""

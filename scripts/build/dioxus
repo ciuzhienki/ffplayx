@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Runs a dx build after removing target/dx/, in the target directory of Cargo, when .browserslistrc has changed since the last build. dx names the output of a stylesheet after its content and keeps an output that exists, so a stylesheet that did not change would keep what it was built into for the browsers of before.
+#
+# usage: build/dioxus <command>...
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" build/dioxus "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($#)) || usage
+# dx writes in the target directory of Cargo, which CARGO_TARGET_DIR or a workspace moves.
+dx=$(cargo metadata --no-deps --offline --quiet --format-version 1 | jq -er .target_directory)/dx
+# The browsers of the last build, kept beside its output; none without .browserslistrc, which dx then replaces with the query `defaults`.
+stamp=$dx/.browserslistrc
+browsers=$(cat .browserslistrc 2>/dev/null || true)
+if [[ -d $dx ]] && [[ $browsers != "$(cat "$stamp" 2>/dev/null || true)" || ! -e $stamp ]]; then
+  log I "removes $dx/, which was built for other browsers than .browserslistrc names"
+  rm -rf "$dx"
+fi
+"$@"
+mkdir -p "$dx"
+printf '%s' "$browsers" >"$stamp"

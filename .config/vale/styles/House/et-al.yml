@@ -1,0 +1,17 @@
+# TEMPLATE MANAGED
+extends: existence
+message: "Write 'et al.' with a full stop"
+nonword: true
+tokens:
+  - '\bet al\b(?!\.)'
+tests:
+  - name: fires
+    input: >
+      Smith et al found it.
+    want: |
+      1:7:House.et-al:Write 'et al.' with a full stop
+
+  - name: clean
+    input: >
+      Smith et al. found it.
+    want: ""

@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks that README.md and CONTRIBUTING.md keep their required layouts, stopping at the first error per file: no YAML front matter, a single level-1 heading, README short description (when present) under 120 characters and not a blockquote, the exact fixed level-two headings in order, and Table of Contents link coverage (for the title and every level-two heading, including itself). Without a directory argument, checks whichever of README.md and CONTRIBUTING.md scripts/ls-files lists.
+#
+# usage: lint/docs [<dir>]
+set -euo pipefail
+
+# The scripts directory, which it runs from the directory that the task runs in.
+SCRIPTS=$(cd "$(dirname "$0")/.." && pwd)
+log() { "$SCRIPTS/log" "$1" lint/docs "$2"; }
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($# <= 1)) || usage
+[[ ${1:-} != -* ]] || usage
+
+files=()
+if (($# == 1)); then
+  [[ -d $1 ]] || {
+    log E "$1: not a directory"
+    exit 1
+  }
+  for name in README.md CONTRIBUTING.md; do
+    [[ ! -f $1/$name ]] || files+=("$1/$name")
+  done
+else
+  while IFS= read -r -d '' file; do
+    files+=("$file")
+  done < <("$SCRIPTS/ls-files" README.md CONTRIBUTING.md)
+fi
+
+status=0
+for file in "${files[@]}"; do
+  mode=contributing
+  [[ $(basename "$file") != README.md ]] || mode=readme
+
+  if message=$(
+    awk -v mode="$mode" '
+      function fail(line, msg) {
+        if (line > 0) printf "%d: %s\n", line, msg
+        else printf " %s\n", msg
+        failed = 1
+        exit
+      }
+      function trim(s) {
+        sub(/^[[:space:]]+/, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        return s
+      }
+      function slugify(s) {
+        s = tolower(s)
+        gsub(/[^a-z0-9 _-]/, "", s)
+        gsub(/ /, "-", s)
+        return s
+      }
+      function strip_comments(line,    out, p) {
+        out = ""
+        while (line != "") {
+          if (in_comment) {
+            p = index(line, "-->")
+            if (!p) return out
+            in_comment = 0
+            line = substr(line, p + 3)
+          } else {
+            p = index(line, "<!--")
+            if (!p) return out line
+            out = out substr(line, 1, p - 1)
+            line = substr(line, p + 4)
+            in_comment = 1
+          }
+        }
+        return out
+      }
+      function add_section(name) {
+        expected[++expected_count] = name
+      }
+      BEGIN {
+        if (mode == "readme") {
+          add_section("Table of Contents")
+          add_section("Background")
+          add_section("Install")
+          add_section("Usage")
+          add_section("Maintenance")
+          add_section("Contributing")
+        } else {
+          add_section("Table of Contents")
+          add_section("Architecture")
+          add_section("Development Setup")
+          add_section("Workflow")
+          add_section("Decisions")
+        }
+      }
+      NR == 1 && /^---[[:space:]]*$/ { fail(1, "YAML front matter is not allowed; start with a level-1 heading") }
+      {
+        sub(/\r$/, "")
+        if (fence_char != "") {
+          if (/^[[:space:]]{0,3}(`{3,}|~{3,})[[:space:]]*$/) {
+            t = trim($0)
+            if (substr(t, 1, 1) == fence_char && length(t) >= fence_len) fence_char = ""
+          }
+          next
+        }
+        if (!in_comment && /^[[:space:]]{0,3}(`{3,}|~{3,})/) {
+          t = trim($0)
+          c = substr(t, 1, 1)
+          m = 0
+          while (substr(t, m + 1, 1) == c) m++
+          if (c == "~" || index(substr(t, m + 1), "`") == 0) {
+            fence_char = c
+            fence_len = m
+            next
+          }
+        }
+
+        clean = trim(strip_comments($0))
+        if (clean == "") next
+
+        if (clean ~ /^#[[:space:]]+/) {
+          if (seen_h1) fail(NR, "duplicate level-1 heading")
+          if (seen_before_h1) fail(NR, "level-1 heading must come first")
+          raw = clean
+          sub(/^#[[:space:]]+/, "", raw)
+          sub(/[[:space:]]+#+[[:space:]]*$/, "", raw)
+          seen_h1 = 1
+          h1_title = trim(raw)
+          h1_slug = slugify(h1_title)
+          next
+        }
+        if (!seen_h1) { seen_before_h1 = 1; next }
+
+        if (clean ~ /^##[[:space:]]+/) {
+          raw = clean
+          sub(/^##[[:space:]]+/, "", raw)
+          sub(/[[:space:]]+#+[[:space:]]*$/, "", raw)
+          sec_count++
+          sec_title[sec_count] = trim(raw)
+          sec_slug[sec_count] = slugify(sec_title[sec_count])
+          sec_line[sec_count] = NR
+          if (sec_title[sec_count] == "Table of Contents" && !toc_idx) toc_idx = sec_count
+          next
+        }
+
+        if (sec_count == 0) {
+          is_media = clean ~ /^(!\[[^]]*\]|\[!\[[^]]*\](\([^)]*\)|\[[^]]*\])\])(\([^)]*\)|\[[^]]*\])[[:space:]]*$/ || clean ~ /^\[[^]]+\]:[[:space:]]+/
+          if (mode == "readme" && !seen_short_desc && !is_media) {
+            seen_short_desc = 1
+            if (clean ~ /^>[[:space:]]?/) fail(NR, "short description must not start with \x27>\x27")
+            if (length(clean) >= 120) fail(NR, "short description is " length(clean) " characters, must be under 120")
+          }
+          next
+        }
+
+        if (sec_count == toc_idx) {
+          rest = clean
+          while (match(rest, /\]\(#[^) ]+\)/)) {
+            toc_links[substr(rest, RSTART + 3, RLENGTH - 4)] = NR
+            rest = substr(rest, RSTART + RLENGTH)
+          }
+        }
+      }
+      END {
+        if (failed) exit
+        if (!seen_h1) fail(0, "missing level-1 heading")
+
+        for (i = 1; i <= sec_count; i++) {
+          if (i > expected_count) fail(sec_line[i], "unexpected section \x27" sec_title[i] "\x27")
+          if (sec_title[i] != expected[i]) fail(sec_line[i], "expected section \x27" expected[i] "\x27, found \x27" sec_title[i] "\x27")
+        }
+        if (sec_count < expected_count) fail(0, "missing required \x27" expected[sec_count + 1] "\x27 section")
+
+        if (toc_idx) {
+          if (h1_slug != "" && !(h1_slug in toc_links)) fail(sec_line[toc_idx], "Table of Contents is missing a link to \x27" h1_title "\x27 (#" h1_slug ")")
+          for (i = 1; i <= sec_count; i++) {
+            if (!(sec_slug[i] in toc_links)) fail(sec_line[toc_idx], "Table of Contents is missing a link to \x27" sec_title[i] "\x27 (#" sec_slug[i] ")")
+          }
+        }
+      }
+    ' "$file"
+  ); then
+    if [[ -n $message ]]; then
+      log E "$file:$message"
+      status=1
+    fi
+  else
+    status=1
+  fi
+done
+exit "$status"

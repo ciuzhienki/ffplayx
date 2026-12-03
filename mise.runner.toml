@@ -1,0 +1,4 @@
+[tools]
+sccache = "latest"
+goreleaser = "latest"
+cosign = "latest"

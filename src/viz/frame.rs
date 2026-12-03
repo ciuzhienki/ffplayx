@@ -1,0 +1,203 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// An opaque RGBA image with a top-left origin that tracks which regions changed.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    dirty: Vec<Rect>,
+}
+
+impl Frame {
+    pub fn new(width: u32, height: u32) -> Self {
+        let mut frame = Self::default();
+        frame.resize(width, height);
+        frame
+    }
+
+    /// Resizes the frame, clears it to black, and marks it as fully changed.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        // In place, without a temporary image: a window being resized does this every frame.
+        self.pixels.clear();
+        self.pixels.resize(width as usize * height as usize * 4, 0);
+        for pixel in self.pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        self.dirty.clear();
+        self.mark(self.bounds());
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub fn get(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = self.offset(x, y);
+        match self.pixels.get(i..i + 3) {
+            Some(&[r, g, b]) => [r, g, b],
+            _ => [0; 3],
+        }
+    }
+
+    pub fn set(&mut self, x: u32, y: u32, rgb: [u8; 3]) {
+        let [r, g, b] = rgb;
+        let i = self.offset(x, y);
+        if let Some(pixel) = self.pixels.get_mut(i..i + 4) {
+            pixel.copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+
+    /// Fills `rect`, clipped to the frame, with an opaque RGB color; the caller marks it.
+    pub fn fill(&mut self, rect: Rect, rgb: [u8; 3]) {
+        let x_end = (rect.x + rect.width).min(self.width);
+        let y_end = (rect.y + rect.height).min(self.height);
+        if rect.x >= x_end || rect.y >= y_end {
+            return;
+        }
+        let [r, g, b] = rgb;
+        let pixel = [r, g, b, 255];
+        for y in rect.y..y_end {
+            let start = self.offset(rect.x, y);
+            let end = start + (x_end - rect.x) as usize * 4;
+            if let Some(row) = self.pixels.get_mut(start..end) {
+                for chunk in row.as_chunks_mut::<4>().0 {
+                    *chunk = pixel;
+                }
+            }
+        }
+    }
+
+    pub fn mark(&mut self, rect: Rect) {
+        if rect.width > 0 && rect.height > 0 {
+            let full = self.bounds();
+            if self.dirty.last() == Some(&full) {
+                return;
+            }
+            if rect == full {
+                self.dirty.clear();
+            }
+            self.dirty.push(rect);
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn copy_rect(&self, rect: Rect, out: &mut Vec<u8>) {
+        debug_assert!(rect.x + rect.width <= self.width && rect.y + rect.height <= self.height);
+        out.clear();
+        let stride = self.width as usize * 4;
+        let start = rect.x as usize * 4;
+        let len = rect.width as usize * 4;
+        for row in rect.y..rect.y + rect.height {
+            let base = row as usize * stride + start;
+            if let Some(bytes) = self.pixels.get(base..base + len) {
+                out.extend_from_slice(bytes);
+            }
+        }
+    }
+
+    fn offset(&self, x: u32, y: u32) -> usize {
+        debug_assert!(x < self.width && y < self.height);
+        (y as usize * self.width as usize + x as usize) * 4
+    }
+}
+
+/// Makes each RGBA pixel as opaque as its brightest channel, keeping its color once composited, for drawing one picture over another.
+///
+/// Over a background `bg`, the result is `c + (1 - max(c)) * bg`, close to the `screen` blend's `c + (1 - c) * bg`: black adds nothing and bright parts cover. The output is not `premultiplied`, as canvas image data expects.
+pub fn brightness_to_alpha(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let max = pixel[0].max(pixel[1]).max(pixel[2]);
+        if max == 0 {
+            pixel[3] = 0;
+            continue;
+        }
+        for c in &mut pixel[..3] {
+            *c = ((u16::from(*c) * 255 + u16::from(max) / 2) / u16::from(max)) as u8;
+        }
+        pixel[3] = max;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brightness_becomes_opacity_and_keeps_the_composited_color() {
+        let original = [0, 0, 0, 255, 255, 255, 255, 255, 40, 160, 80, 255];
+        let mut pixels = original;
+        brightness_to_alpha(&mut pixels);
+        assert_eq!(pixels[..8], [0, 0, 0, 0, 255, 255, 255, 255]);
+        let (rgb, alpha) = (&pixels[8..11], pixels[11]);
+        assert_eq!(alpha, 160);
+        // Over black, the composited color is the original one, within rounding.
+        for (c, original) in rgb.iter().zip([40u8, 160, 80]) {
+            let shown = (f64::from(*c) * f64::from(alpha) / 255.0).round() as u8;
+            assert!(shown.abs_diff(original) <= 1, "{shown} vs {original}");
+        }
+    }
+
+    #[test]
+    fn copy_rect_reads_rows_of_the_rect() {
+        let mut frame = Frame::new(3, 2);
+        frame.set(1, 0, [1, 2, 3]);
+        frame.set(1, 1, [4, 5, 6]);
+        let mut out = Vec::new();
+        frame.copy_rect(
+            Rect {
+                x: 1,
+                y: 0,
+                width: 1,
+                height: 2,
+            },
+            &mut out,
+        );
+        assert_eq!(out, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn fill_clips_to_the_frame() {
+        let mut frame = Frame::new(3, 2);
+        frame.fill(
+            Rect {
+                x: 2,
+                y: 1,
+                width: 5,
+                height: 5,
+            },
+            [9, 8, 7],
+        );
+        assert_eq!(frame.get(2, 1), [9, 8, 7]);
+        assert_eq!(frame.get(1, 1), [0, 0, 0]);
+        assert_eq!(frame.get(2, 0), [0, 0, 0]);
+    }
+}

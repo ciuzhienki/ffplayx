@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Keeps main at its initial commit until the first release, so that the work before it is squashed into that commit: rejects an update of main that would give it a second commit while the repository has no tag. A main that already has more commits is left alone.
+#
+# usage: reference-transaction <state>, with "<old> <new> <ref>" lines on standard input
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" reference-transaction "$2"; }
+
+# Only the prepared state can still abort the update.
+[[ $1 == prepared ]] || exit 0
+[[ -z $(git for-each-ref --count=1 refs/tags) ]] || exit 0
+while read -r old new ref; do
+  [[ $ref == refs/heads/main && ! $new =~ ^0+$ ]] || continue
+  (($(git rev-list --count --max-count=2 "$new") > 1)) || continue
+  if [[ ! $old =~ ^0+$ ]] && (($(git rev-list --count --max-count=2 "$old") > 1)); then
+    continue
+  fi
+  log E "main keeps only its initial commit until the first release (hint: git commit --amend, or git merge --squash <branch> then git commit --amend; tag the first release to commit on top)"
+  exit 1
+done

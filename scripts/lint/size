@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the size of the files that scripts/ls-files lists, and of the directories that hold them, by the lines of a text file and by the files directly in a directory, and fails past either limit: a limit that only warned would be read past. A file past the limit of lines fails unless .gitattributes marks it as a cohesive unit with the attribute cohesive, which a reader follows best whole, such as one test that drives a session in order. A directory past the limit of files fails until its files are grouped into subdirectories, except the root of the project, whose files are mostly the configurations of tools, which look for them there alone. Generated files count for neither: the lock files, and those that .gitattributes marks linguist-generated. A project with other limits, such as those of a linter, overrides lint:size in mise.toml with its own options.
+#
+# usage: lint/size [-l <lines>] [-d <files>]
+#   -l  the most lines of a file (default: 500)
+#   -d  the most files directly in a directory other than the root (default: 30)
+set -euo pipefail
+
+SCRIPTS=$(cd "$(dirname "$0")/.." && pwd)
+log() { "$SCRIPTS/log" "$1" lint/size "$2"; }
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+lines=500 files=30
+while getopts l:d: option; do
+  case $option in
+  l) lines=$OPTARG ;;
+  d) files=$OPTARG ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($# == 0)) || usage
+[[ $lines =~ ^[0-9]+$ && $files =~ ^[0-9]+$ ]] || usage
+
+# Prints a line for each file of the listing that is not generated, with its attribute cohesive: "<set or unspecified> <file>".
+sources() {
+  "$SCRIPTS/ls-files" |
+    git check-attr -z --stdin linguist-generated cohesive |
+    tr '\0' '\n' |
+    awk '
+      NR % 3 == 1 { file = $0 } NR % 3 == 2 { attribute = $0 } NR % 3 == 0 { value[file, attribute] = $0; files[file] = 1 }
+      END {
+        for (f in files) {
+          if (value[f, "linguist-generated"] == "set" || f ~ /(^|\/)([^\/]*\.lock|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml)$/) continue
+          print value[f, "cohesive"], f
+        }
+      }' |
+    sort -k 2
+}
+
+status=0
+declare -A cohesive_map=() touched_dirs=()
+file_list=()
+while IFS= read -r entry; do
+  cohesive=${entry%% *}
+  file=${entry#* }
+  cohesive_map[$file]=$cohesive
+  file_list+=("$file")
+  dir=.
+  [[ $file != */* ]] || dir=${file%/*}
+  touched_dirs[$dir]=1
+done < <(sources)
+
+# Batch-filter binary and empty files, then count lines in one awk pass to avoid per-file forks.
+if ((${#file_list[@]})); then
+  while IFS= read -r line; do
+    count=${line%% *}
+    file=${line#* }
+    if ((count > lines)) && [[ ${cohesive_map[$file]:-} != set ]]; then
+      log E "$file: $count lines, past $lines (hint: split it, or mark a cohesive unit in .gitattributes: $file cohesive)"
+      status=1
+    fi
+  done < <(
+    { printf '%s\0' "${file_list[@]}" | xargs -0 -r grep -Il . -- 2>/dev/null || true; } |
+      tr '\n' '\0' |
+      xargs -0 -r awk 'FNR == 1 && prev != "" { print n, prev; n = 0 } { prev = FILENAME; n = FNR } END { if (prev != "") print n, prev }'
+  )
+fi
+
+# A directory counts every file directly in it, even when the hook lists only the staged ones.
+if ((${#touched_dirs[@]})); then
+  while read -r count dir; do
+    [[ -n ${touched_dirs[$dir]:-} && $dir != . ]] || continue
+    if ((count > files)); then
+      log E "$dir/: $count files, past $files (hint: group them into subdirectories)"
+      status=1
+    fi
+  done < <(LS_FILES='' sources | sed 's/^[^ ]* //' | sed -E 's|/[^/]*$||; t; s|.*|.|' | sort | uniq -c)
+fi
+exit "$status"

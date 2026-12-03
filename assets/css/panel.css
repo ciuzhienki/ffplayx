@@ -1,0 +1,384 @@
+.anchor {
+	position: relative;
+}
+
+.popup {
+	position: absolute;
+	bottom: calc(100% + 8px);
+	left: 50%;
+	z-index: 10;
+	display: flex;
+	flex-direction: column;
+	min-width: 120px;
+	max-height: 60vh;
+	padding: 6px;
+	overflow-y: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--popup);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+	text-shadow: none;
+	transform: translateX(calc(-50% + var(--nudge, 0px)));
+}
+
+.popup.down {
+	top: calc(100% + 8px);
+	bottom: auto;
+}
+
+/* Stay hidden during initial edge-nudge measurement so corner popups never jump into place. */
+.popup.measuring {
+	visibility: hidden;
+}
+
+.popup .item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 7px 10px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	text-align: left;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.popup .item:hover {
+	background: var(--hover);
+}
+
+.popup .item[aria-checked="true"] {
+	color: var(--accent);
+}
+
+/* A dialog over the whole player; it sits above the middle, where notices show. */
+.backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 15;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	padding: 22vh 16px 0;
+	background: rgb(0 0 0 / 0.4);
+}
+
+.dialog {
+	width: min(480px, 100%);
+	box-sizing: border-box;
+	padding: 14px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--popup);
+	box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+	text-shadow: none;
+}
+
+.dialog h2 {
+	margin: 0 0 10px;
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.url-entry {
+	display: flex;
+	gap: 8px;
+}
+
+.url-entry input {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: rgb(255 255 255 / 0.08);
+	color: var(--fg);
+	font: inherit;
+}
+
+.url-entry .text-button {
+	background: var(--hover);
+}
+
+.url-entry input:focus-visible {
+	border-color: var(--accent);
+	outline: none;
+}
+
+.popup .text-button {
+	justify-content: flex-start;
+	margin-top: 4px;
+	padding: 0 10px;
+	border-top: 1px solid var(--line);
+	border-radius: 0 0 6px 6px;
+}
+
+.panel {
+	position: absolute;
+	top: calc(var(--top-height) + 4px);
+	bottom: var(--bar-height);
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	width: min(360px, calc(100% - 32px));
+	border: 1px solid rgb(255 255 255 / 0.14);
+	border-radius: 12px;
+	background: rgb(20 20 26 / 0.92);
+	contain: layout style;
+	transform: translate3d(0, 0, 0);
+}
+
+.panel.left {
+	left: 16px;
+}
+
+.panel.right {
+	right: 16px;
+}
+
+.panel header {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 6px 6px 4px;
+	border-bottom: 1px solid var(--line);
+}
+
+.panel .handle {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	height: var(--button);
+	padding-left: 4px;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.panel[data-dragging="1"] .handle {
+	cursor: grabbing;
+}
+
+.handle .grip {
+	display: flex;
+	color: var(--muted);
+}
+
+.handle .grip .icon {
+	width: 16px;
+	height: 16px;
+}
+
+.panel h2 {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.panel .count {
+	color: var(--muted);
+	font-size: 13px;
+}
+
+.panel .actions {
+	display: flex;
+	gap: 0;
+}
+
+.missing-note {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 6px 4px 12px;
+	border-bottom: 1px solid var(--line);
+	color: var(--danger);
+}
+
+.panel .empty {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	justify-content: center;
+	margin: 0;
+	padding: 16px 14px;
+	color: var(--muted);
+}
+
+.tracks {
+	flex: 1;
+	min-height: 0;
+	margin: 0;
+	padding: 4px 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.panel .empty + .tracks {
+	display: none;
+}
+
+.track-spacer {
+	pointer-events: none;
+}
+
+.track {
+	display: grid;
+	grid-template-columns: 16px 28px 1fr auto;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	box-sizing: border-box;
+	padding: 0 6px 0 4px;
+	border-top: 2px solid transparent;
+	border-bottom: 2px solid transparent;
+	cursor: pointer;
+	user-select: none;
+}
+
+.track:hover {
+	background: var(--hover);
+}
+
+.track[aria-current="true"] {
+	background: rgb(90 169 255 / 0.16);
+	color: var(--accent);
+}
+
+.track.missing {
+	opacity: 0.5;
+}
+
+.track .name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.track.broken .name {
+	color: var(--muted);
+	text-decoration: line-through;
+}
+
+.track.over {
+	border-top-color: var(--accent);
+}
+
+.track.over-after {
+	border-bottom-color: var(--accent);
+}
+
+.track.dragging-row {
+	opacity: 0.45;
+}
+
+.track .grip {
+	display: flex;
+	color: var(--muted);
+	cursor: grab;
+}
+
+.tracks.reordering,
+.tracks.reordering .track,
+.tracks.reordering .track .grip {
+	cursor: grabbing;
+}
+
+.track .grip .icon {
+	width: 16px;
+	height: 16px;
+}
+
+.track .index,
+.track .length {
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.track .index {
+	text-align: right;
+}
+
+.track .length {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.track .subtitles {
+	display: flex;
+}
+
+.track .subtitles .icon {
+	width: 14px;
+	height: 14px;
+}
+
+.delete-bar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 6px;
+	border-bottom: 1px solid var(--line);
+}
+
+.delete-bar .chosen-count {
+	margin-right: auto;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.delete-bar .text-button {
+	gap: 6px;
+	height: 30px;
+	padding: 0 10px;
+}
+
+.delete-bar .text-button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.delete-bar .text-button.danger:not(:disabled) {
+	color: var(--danger);
+}
+
+.select-all {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 30px;
+	padding: 0 8px 0 4px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	cursor: pointer;
+}
+
+.select-all:hover {
+	background: var(--hover);
+}
+
+.delete-bar .select-all .icon,
+.panel.deleting .track .grip .icon {
+	width: 18px;
+	height: 18px;
+}
+
+.panel.deleting .track .grip {
+	color: var(--fg);
+	cursor: pointer;
+}
+
+.track[aria-checked="true"] {
+	background: rgb(255 123 123 / 0.14);
+}
+
+.panel.deleting .track[aria-checked="true"] .grip {
+	color: var(--danger);
+}

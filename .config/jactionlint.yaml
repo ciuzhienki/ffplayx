@@ -1,0 +1,10 @@
+# region TEMPLATE MANAGED
+# A project adds a rule below the region, indented under `rules:`.
+rules:
+  # Actions by major version and images by tag, as tools are the latest.
+  unpinned-uses: "off"
+  unpinned-images: "off"
+  # A step only starts tasks and scripts.
+  max-run-lines:
+    max: 5
+# endregion

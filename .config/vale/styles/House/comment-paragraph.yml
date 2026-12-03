@@ -1,0 +1,51 @@
+# TEMPLATE MANAGED
+# A paragraph of a comment is one line, however long (docs/style/general.md). A comment line goes on when it ends with no mark of the end of a sentence (. : ; ! ?) and the next line of the comment starts as a sentence goes on: with a lower-case letter, a digit, a quote, a backtick, or a parenthesis. The endregion mark of the template, a list item, and a line that starts with a capital letter, such as a name, are left alone. Vale reads no shell script or Makefile, which this misses.
+extends: existence
+message: "A paragraph of a comment goes on to the next line; join it into one line."
+nonword: true
+scope: comment
+tokens:
+  - '[^\s.:;!?]\n[ \t]*(?:#|//[/!]?)?[ \t]*(?!endregion\b)[a-z0-9`("'']'
+tests:
+  - name: fires in Rust
+    format: rs
+    input: |
+      // A paragraph that is
+      // wrapped here.
+      fn main() {}
+    want: |
+      1:22:House.comment-paragraph:A paragraph of a comment goes on to the next line; join it into one line.
+
+  - name: fires in Python
+    format: py
+    input: |
+      # A paragraph that is
+      # wrapped here.
+      x = 1
+    want: |
+      1:21:House.comment-paragraph:A paragraph of a comment goes on to the next line; join it into one line.
+
+  - name: fires in YAML
+    format: yml
+    view: house-comments
+    input: |
+      a: 1
+      # A paragraph that is
+      # wrapped here.
+      b: 2
+    want: |
+      2:21:House.comment-paragraph:A paragraph of a comment goes on to the next line; join it into one line.
+
+  - name: clean
+    format: rs
+    input: |
+      // region TEMPLATE MANAGED
+      // endregion
+      // One paragraph.
+      // Another paragraph, after the end of a sentence:
+      // - a list item
+      // - another list item
+      // A line that goes on to FFmpeg,
+      // Which starts with a capital letter.
+      fn main() {}
+    want: ""

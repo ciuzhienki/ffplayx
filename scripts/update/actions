@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Moves each action that the workflows use, as `uses: actions/checkout@v7`, to the newest major version that its repository on GitHub tags, by the moving tag of that version, such as v8, which follows its releases; an action without such a tag stays. A new major version may change what the action takes or does, so the change goes through scripts/test and a read of its release notes. With --check, it changes nothing and fails when an action has a newer version. In a project of the template, which .copier-answers.yml marks, it moves the actions of the workflows that the project owns, such as ci.yml, and leaves a workflow that the template manages to `mise run update:template`; in the repository of the template, those of the workflows of template/.
+#
+# usage: update/actions [--check]
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/actions "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+check=0
+case ${1:-} in
+"") ;;
+--check) check=1 ;;
+*) usage ;;
+esac
+(($# <= 1)) || usage
+command -v git >/dev/null || fail "git not found"
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+# The workflows, those of template/ in its own repository, and the actions of their `uses:` that take a major version, such as actions/checkout or actions/cache of actions/cache/save.
+MARK='^(#|//|<!--) TEMPLATE MANAGED( -->)?$'
+files=()
+while IFS= read -r -d '' file; do
+  # In template/, a name may go on past .yml, as in packages.yml{% endif %}.jinja.
+  [[ $file =~ (^|/)workflows/[^/]*\.ya?ml[^/]*$ ]] || continue
+  [[ -f .copier-answers.yml ]] && grep -Eq "$MARK" < <(head -n 3 "$file") && continue
+  files+=("$file")
+done < <(git ls-files -z)
+((${#files[@]})) || { log I "no workflow of the repository is its own" && exit 0; }
+mapfile -t actions < <(grep -hoE 'uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@ ]*)?@v[0-9]+\b' "${files[@]}" |
+  sed -E 's#^uses: ([^/]+/[^/@]+).*@v([0-9]+)$#\1 \2#' | sort -u)
+
+status=0
+for action in "${actions[@]}"; do
+  read -r repository major <<<"$action"
+  newest=$(git ls-remote --tags --refs "https://github.com/$repository.git" 'v*' | sed -nE 's#.*refs/tags/v([0-9]+)$#\1#p' | sort -n | tail -n 1) ||
+    fail "cannot list the tags of $repository (hint: check the network)"
+  if [[ -z $newest ]]; then
+    log W "$repository has no tag of a major version, such as v1, to move to"
+  elif ((newest > major)); then
+    if ((check)); then
+      log E "$repository has v$newest, past the v$major of the workflows (hint: scripts/update/actions, then read its release notes)"
+      status=1
+    else
+      sed -i -E "s#(uses: $repository(/[^@ ]*)?@)v$major\\b#\\1v$newest#" "${files[@]}"
+      log I "moved $repository from v$major to v$newest (hint: read its release notes for what v$newest changes)"
+    fi
+  fi
+done
+exit "$status"

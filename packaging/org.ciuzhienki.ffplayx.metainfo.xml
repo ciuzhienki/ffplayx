@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centers show of FFplayx; the packages of ffplayx-packaging install it. -->
+<component type="desktop-application">
+  <id>org.ciuzhienki.ffplayx</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>FFplayx</name>
+  <developer id="org.ciuzhienki">
+    <name>Zoo</name>
+  </developer>
+  <summary>Media player that draws the FFplay spectrogram for music and video</summary>
+  <description>
+    <p>
+      FFplayx plays local and remote audio and video with FFmpeg and draws the stereo
+      spectrogram of ffplay -showmode rdft, with frequency bars, playlists, tags, and external
+      or embedded subtitles.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.ciuzhienki.ffplayx.desktop</launchable>
+  <url type="homepage">https://ffplayx.ciuzhienki.org</url>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks what the commit adds, without the network: that it holds LICENSE.txt, the initial commit included, the staged changes for secrets that gitleaks recognizes, then the fmt and lint tasks on the staged files, or on every file when the commit changes a configuration, that is a non-document file at the root, any file in .config/, or a script in scripts/hooks/, scripts/fmt/, scripts/lint/, or scripts/ls-files. The tasks read a file staged in part as it is in the working tree. `mise run ci` runs every check on every file.
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" pre-commit "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+# Runs a task quietly and to the end, and shows its output when it fails, or else only its warnings.
+task() {
+  local output
+  output=$(mise run --quiet --continue-on-error "$1" 2>&1) || {
+    printf '%s\n' "$output" >&2
+    fail "mise run $1 fails"
+  }
+  grep -E '^(\[[^]]*\] )?[^ ]+ W ' <<<"$output" >&2 || true
+}
+
+for tool in gitleaks mise; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: mise install, with mise activated in the shell)"
+done
+git cat-file -e :LICENSE.txt 2>/dev/null || fail "LICENSE.txt is not in the commit (hint: git add it)"
+gitleaks git --staged --redact --no-banner --log-level warn
+
+ls_files=$(dirname "$0")/../ls-files
+# A deleted configuration counts too, since another one above the project may take its place. Root documents and lock files are excluded so editing README.md or a lock file does not force a full check.
+if [[ -n $(git diff --cached --name-only -- ':(glob)*' ':(glob,exclude)*.md' ':(glob,exclude)*.txt' ':(glob,exclude)*.lock' .config scripts/hooks scripts/ls-files scripts/fmt scripts/lint) ]]; then
+  log I "the commit changes a configuration, so every file is checked"
+else
+  export LS_FILES=staged
+fi
+# A formatter rewrites the working tree, so the commit would miss what it changed.
+before=$("$ls_files" | xargs -0 -r git hash-object --)
+task fmt
+[[ $("$ls_files" | xargs -0 -r git hash-object --) == "$before" ]] ||
+  fail "mise run fmt changed files of the commit (hint: review the changes, then git add them)"
+task lint

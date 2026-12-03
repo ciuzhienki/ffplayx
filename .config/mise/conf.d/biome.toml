@@ -1,0 +1,9 @@
+# TEMPLATE MANAGED
+[tools]
+biome = "latest"
+
+[tasks."fmt:biome"]
+run = "scripts/ls-files | xargs -0 -r biome format --write --files-ignore-unknown=true --no-errors-on-unmatched"
+
+[tasks."lint:biome"]
+run = "scripts/ls-files | xargs -0 -r biome lint --files-ignore-unknown=true --no-errors-on-unmatched"

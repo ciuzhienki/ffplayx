@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Rejects a commit on a branch that is not main, <type>/<description>, release/<version>, or maintenance/<version>; a first commit other than "chore: initial commit"; and a message that `convco` does not take as a conventional commit, of a type such as feat, fix, chore, docs, refactor, test, build, ci, perf, or style. The type of a branch is one of those that `convco config` lists, as is the type of a message, so that feat/add-note passes and feature/add-note does not. Merges, reverts, and the fixup!, squash!, and amend! commits of a rebase pass the message check.
+#
+# usage: commit-msg <message-file>
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" commit-msg "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+
+command -v convco >/dev/null || fail "convco not found (hint: mise install, with mise activated in the shell)"
+
+# A rebase commits on a detached HEAD, which has no branch to check.
+branch=$(git symbolic-ref -q --short HEAD || true)
+if [[ -n $branch ]]; then
+  types=$(convco config | sed -nE 's/^ +type: ([a-z]+)$/\1/p' | paste -sd '|')
+  [[ -n $types ]] || fail "convco config lists no type of commit"
+  if [[ ! $branch =~ ^(main|($types)/[a-z0-9]+(-[a-z0-9]+)*|(release|maintenance)/[0-9]+(\.[0-9]+)*)$ ]]; then
+    fail "branch '$branch' should be main, <type>/<kebab-case description> with a type of ${types//|/, }, release/<version>, or maintenance/<version>"
+  fi
+fi
+
+# `git commit -v` appends the diff below a scissors line, which is not part of the message.
+message=$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" | git stripspace --strip-comments)
+subject=${message%%$'\n'*}
+# The first commit of a project has one message.
+if ! git rev-parse -q --verify HEAD >/dev/null; then
+  [[ $subject == 'chore: initial commit' ]] || fail "the first commit is '$subject' (hint: chore: initial commit)"
+  exit 0
+fi
+[[ $subject =~ ^(Merge|Revert|fixup!|squash!|amend!)\  ]] && exit 0
+
+convco check --from-stdin <<<"$message" >/dev/null 2>&1 ||
+  fail "'$subject' is not a conventional commit (hint: <type>[(<scope>)]: <description>, with a type such as feat, fix, or chore)"

@@ -1,0 +1,14 @@
+# region TEMPLATE MANAGED
+[global]
+flavor = "pandoc"
+# The title of the front matter counts as the heading of level 1. Lowering every other one could merge two levels, so a person moves them.
+unfixable = ["MD025"]
+# endregion
+
+# region TEMPLATE MANAGED
+# A paragraph stays on one line, of any length: the formatter joins the lines of one that is wrapped. Sentences per line would split English but not Chinese, which has no spaces to split at.
+[MD013]
+line-length = 0
+reflow = true
+reflow-mode = "normalize"
+# endregion

@@ -1,0 +1,17 @@
+# TEMPLATE MANAGED
+extends: existence
+message: "Write '%%' after a numeral instead of '%s'"
+nonword: true
+tokens:
+  - '\b\d+(?:\.\d+)? percent\b'
+tests:
+  - name: fires
+    input: >
+      Use 45 percent here.
+    want: |
+      1:5:House.percent:Write '%' after a numeral instead of '45 percent'
+
+  - name: clean
+    input: >
+      Use 45% here.
+    want: ""

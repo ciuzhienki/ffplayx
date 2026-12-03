@@ -1,0 +1,13 @@
+# region TEMPLATE MANAGED
+# Words that Vale takes as spelled right, each a regular expression on a line of its own. A project adds its words below the region, which the lint:vale task installs each time it runs, under the name that `Vocab` of .vale.ini gives.
+endregion
+Copr
+Flathub
+Flatpak
+Forgejo
+Sigstore
+# endregion
+WinGet
+FFmpeg
+FFplay
+FFplayx

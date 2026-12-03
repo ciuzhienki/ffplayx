@@ -1,0 +1,173 @@
+/* The picture-in-picture window's document (src/pip.rs), which the page's style sheet does not reach. */
+:root {
+	color-scheme: dark;
+}
+html,
+body {
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+	background: #000;
+	color: #ececf0;
+	font:
+		14px / 1.4 system-ui,
+		-apple-system,
+		"Segoe UI",
+		sans-serif;
+}
+.pip {
+	position: relative;
+	height: 100%;
+}
+canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: pointer;
+}
+.controls {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	display: grid;
+	grid-template-columns: 1fr auto 1fr;
+	align-items: center;
+	gap: 4px;
+	padding: 28px 8px 8px;
+	background: linear-gradient(
+		to top,
+		rgb(0 0 0 / 0.75),
+		rgb(0 0 0 / 0.35) 55%,
+		transparent
+	);
+	opacity: 0;
+	transition: opacity 0.2s;
+	pointer-events: none;
+	/* Too narrow to keep play centered between the others: share the width evenly. */
+	@media (max-width: 220px) {
+		display: flex;
+		justify-content: space-evenly;
+	}
+}
+.pip:hover .controls,
+.pip.paused .controls {
+	opacity: 1;
+}
+button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	pointer-events: auto;
+	text-shadow: 0 1px 2px rgb(0 0 0 / 0.9);
+}
+button:hover {
+	background: rgb(255 255 255 / 0.12);
+}
+.icon {
+	width: 20px;
+	height: 20px;
+}
+.speed {
+	justify-self: start;
+	width: auto;
+	min-width: 36px;
+	padding: 0 6px;
+	font-size: 12px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.play {
+	justify-self: center;
+	width: 44px;
+	height: 44px;
+}
+.play .icon {
+	width: 26px;
+	height: 26px;
+}
+.full {
+	justify-self: end;
+}
+.alert {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	width: max-content;
+	max-width: calc(100% - 24px);
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+}
+.alert div {
+	padding: 6px 10px;
+	border: 1px solid rgb(255 255 255 / 0.1);
+	border-radius: 8px;
+	background: rgb(24 24 30 / 0.94);
+	font-size: 13px;
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+.alert .notice {
+	animation: fade-out 2.5s ease-in forwards;
+}
+.alert .warning {
+	color: #ffd27a;
+	animation: fade-out 6s ease-in forwards;
+}
+.alert .message {
+	pointer-events: auto;
+	cursor: pointer;
+}
+.alert .error {
+	background: rgb(60 10 10 / 0.95);
+	color: #ff7b7b;
+}
+@keyframes fade-out {
+	0%,
+	70% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+/* Drawing the video onto the canvas leaves its subtitles out, so they are copied here. */
+.caption {
+	position: absolute;
+	bottom: 12px;
+	left: 50%;
+	max-width: calc(100% - 24px);
+	padding: 2px 8px;
+	transform: translateX(-50%);
+	background: rgb(0 0 0 / 0.65);
+	font-size: 15px;
+	text-align: center;
+	white-space: pre-line;
+	pointer-events: none;
+	transition: bottom 0.2s;
+
+	@media (prefers-reduced-motion: reduce) {
+		transition: none;
+	}
+}
+.caption:empty {
+	display: none;
+}
+.pip:hover .caption,
+.pip.paused .caption {
+	bottom: 64px;
+}
