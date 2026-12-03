@@ -1,0 +1,304 @@
+:root {
+	color-scheme: dark;
+	--bg: #000;
+	--panel: rgb(20 20 26 / 0.72);
+	--popup: rgb(24 24 30 / 0.94);
+	--line: rgb(255 255 255 / 0.1);
+	--hover: rgb(255 255 255 / 0.12);
+	--fg: #ececf0;
+	--muted: #a3a3ad;
+	--accent: #5aa9ff;
+	--danger: #ff7b7b;
+	--radius: 8px;
+	--button: 36px;
+	--top-height: 44px;
+	--bar-height: 96px;
+	--shadow: 0 1px 2px rgb(0 0 0 / 0.9), 0 0 8px rgb(0 0 0 / 0.6);
+	--font: system-ui, -apple-system, "Segoe UI", sans-serif;
+	--mono: ui-monospace, "SF Mono", "Cascadia Mono", monospace;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	background: var(--bg);
+	color: var(--fg);
+	font: 14px / 1.4 var(--font);
+	overflow: hidden;
+}
+
+#main {
+	height: 100%;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+}
+
+/* Sliders: a thin track filled with the accent color up to --fill, and a shared custom
+   rectangular handle that expands and brightens when the pointer is within grab distance. */
+
+.slider-box {
+	--thumb-w: 4px;
+	--thumb-h: 12px;
+	--thumb-w-on: 8px;
+	--thumb-h-on: 20px;
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
+.slider {
+	--track: 3px;
+	appearance: none;
+	display: block;
+	width: 100%;
+	height: 16px;
+	margin: 0;
+	background: transparent;
+	cursor: pointer;
+}
+
+.slider:hover,
+.slider:active {
+	--track: 5px;
+}
+
+.slider:disabled {
+	cursor: default;
+}
+
+.slider::-webkit-slider-runnable-track {
+	height: var(--track);
+	border-radius: 2px;
+	background: linear-gradient(
+		to right,
+		var(--accent) var(--fill, 0%),
+		rgb(255 255 255 / 0.28) var(--fill, 0%)
+	);
+	transition: height 0.15s;
+}
+
+.slider::-moz-range-track {
+	height: var(--track);
+	border-radius: 2px;
+	background: rgb(255 255 255 / 0.28);
+	transition: height 0.15s;
+}
+
+.slider::-moz-range-progress {
+	height: var(--track);
+	border-radius: 2px;
+	background: var(--accent);
+}
+
+.slider::-webkit-slider-thumb {
+	appearance: none;
+	width: 0;
+	height: 0;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	opacity: 0;
+}
+
+.slider::-moz-range-thumb {
+	width: 0;
+	height: 0;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	opacity: 0;
+}
+
+.slider-thumb {
+	position: absolute;
+	top: 50%;
+	left: clamp(4px, var(--pos, 0%), calc(100% - 4px));
+	z-index: 2;
+	width: var(--thumb-w);
+	height: var(--thumb-h);
+	border-radius: 2px;
+	background: rgb(255 255 255 / 0.82);
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.7);
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+	transition:
+		width 0.14s cubic-bezier(0.2, 0.8, 0.2, 1),
+		height 0.14s cubic-bezier(0.2, 0.8, 0.2, 1),
+		border-radius 0.14s ease,
+		background 0.14s ease,
+		box-shadow 0.14s ease;
+}
+
+.slider-box.near-thumb .slider,
+.slider-box.dragging-slider .slider,
+.slider-box.scrubbing .slider {
+	--track: 5px;
+}
+
+.slider-box.near-thumb .slider {
+	cursor: grab;
+}
+
+.slider-box.dragging-slider .slider,
+.slider-box.scrubbing .slider {
+	cursor: grabbing;
+}
+
+.slider-box.near-thumb .slider-thumb,
+.slider-box.dragging-slider .slider-thumb,
+.slider-box.scrubbing .slider-thumb,
+.slider:focus-visible ~ .slider-thumb {
+	width: var(--thumb-w-on);
+	height: var(--thumb-h-on);
+	border-radius: 3px;
+	background: #fff;
+	box-shadow:
+		0 0 0 2px var(--accent),
+		0 0 12px rgb(90 169 255 / 0.75),
+		0 2px 6px rgb(0 0 0 / 0.7);
+}
+
+input[type="file"] {
+	display: none;
+}
+
+.icon {
+	width: 20px;
+	height: 20px;
+	flex: none;
+}
+
+/* Layout: the stage fills the window and every panel floats over it, so opening or
+   hiding a panel never resizes the canvas and restarts the spectrum. */
+
+.player {
+	position: relative;
+	height: 100%;
+	overflow: hidden;
+}
+
+.stage {
+	position: absolute;
+	inset: 0;
+}
+
+.player.dragging .stage {
+	box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.picture {
+	display: block;
+	width: 100%;
+	height: 100%;
+	background: var(--bg);
+	object-fit: contain;
+}
+
+/* Visual layers, bottom first. The bottom layer is opaque; the scope makes each pixel of
+   the layers above it as opaque as it is bright, so black adds nothing and plain
+   compositing blends them much like `screen`. A `mix-blend-mode` would cost a third of the
+   frame rate where the browser composites without a GPU. */
+.visuals {
+	position: absolute;
+	inset: 0;
+	isolation: isolate;
+	background: #000;
+}
+
+/* Subtitles of a hidden video, over the visuals; they rise above the bar while it shows,
+   as the video's own do. */
+.captions {
+	position: absolute;
+	bottom: 24px;
+	left: 50%;
+	max-width: calc(100% - 32px);
+	padding: 2px 8px;
+	transform: translateX(-50%);
+	background: rgb(0 0 0 / 0.65);
+	font-size: clamp(16px, 2.6vh, 32px);
+	text-align: center;
+	white-space: pre-line;
+	pointer-events: none;
+	transition: bottom 0.3s;
+
+	@media (prefers-reduced-motion: reduce) {
+		transition: none;
+	}
+}
+
+.player:not(.idle) .captions {
+	bottom: calc(var(--bar-height) + 8px);
+}
+
+.visuals .layer {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	transform: translateZ(0);
+}
+
+/* Covers the stage while the picture-in-picture window shows the picture. */
+.pip-cover {
+	position: absolute;
+	inset: 0;
+	background: #000;
+}
+
+/* Buttons */
+
+.icon-button,
+.text-button {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	border-radius: var(--radius);
+	background: transparent;
+	color: var(--fg);
+	cursor: pointer;
+	white-space: nowrap;
+	transition:
+		background 0.15s,
+		color 0.15s;
+}
+
+.icon-button {
+	width: var(--button);
+	height: var(--button);
+	padding: 0;
+}
+
+.text-button {
+	gap: 8px;
+	height: var(--button);
+	padding: 0 14px;
+}
+
+.icon-button:is([aria-pressed="true"], [aria-expanded="true"], [data-lit]),
+.text-button[aria-expanded="true"] {
+	color: var(--accent);
+}
+
+.icon-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.icon-button:hover:not(:disabled),
+.text-button:hover {
+	background: var(--hover);
+}
+
+.icon-button.speed {
+	font-size: 12px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: -0.02em;
+}

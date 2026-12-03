@@ -1,0 +1,17 @@
+# TEMPLATE MANAGED
+extends: capitalization
+message: "Figure caption '%s' should use title case"
+scope: alt
+match: $title
+style: Chicago
+tests:
+  - name: fires
+    input: >
+      ![Mean score by group](f.png)
+    want: |
+      1:3:House.figure-caption:Figure caption 'Mean score by group' should use title case
+
+  - name: clean
+    input: >
+      ![Mean Score by Group](f.png)
+    want: ""

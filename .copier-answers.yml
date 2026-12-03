@@ -1,0 +1,15 @@
+# TEMPLATE MANAGED
+# Copier writes this file.
+_commit: v0.1.0
+_src_path: https://github.com/ciuzhienki/template.git
+deploy: true
+description: A private in-browser media player that draws the FFplay spectrogram for
+    music and video.
+dioxus: web
+github: true
+languages:
+- rust
+license: mit
+pandoc: false
+project_name: FFplayx
+project_slug: ffplayx

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Installs the Rust toolchain with `rustup`, unless one is installed, then the components and the target that the tasks need: clippy and rustfmt, llvm-tools-preview for the coverage of test:rust, and wasm32-unknown-unknown for the web app. Cargo puts its programs in ~/.cargo/bin, which a new shell finds through ~/.cargo/env, and CI adds to its PATH.
+#
+# usage: setup/rust
+set -euo pipefail
+
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" setup/rust "$2"; }
+
+(($# == 0)) || {
+  log E "takes no arguments (usage: setup/rust)"
+  exit 1
+}
+if ! command -v rustup >/dev/null || ! rustup default >/dev/null 2>&1; then
+  command -v rustup-init >/dev/null || {
+    log E "neither rustup nor rustup-init is installed (hint: scripts/setup/fedora, or https://rustup.rs)"
+    exit 1
+  }
+  rustup-init -y --no-modify-path --profile minimal
+  # shellcheck source=/dev/null
+  . "$HOME/.cargo/env"
+fi
+rustup component add clippy rustfmt llvm-tools-preview
+rustup target add wasm32-unknown-unknown

@@ -1,0 +1,11 @@
+# The tools that only the runners of CI need, which mise adds to those of mise.toml where
+# MISE_ENV is `runner`, as .github/workflows/ci.yml sets it, so that `mise install` on a machine
+# of your own skips them.
+[tools]
+# Keeps the compiled crates of CI between runs, where RUSTC_WRAPPER names it; on a machine of
+# your own, the target/ of Cargo does.
+sccache = "latest"
+# Publishes the release of a tag, from .goreleaser.yaml.
+goreleaser = "latest"
+# Signs the SHA256SUMS of a release, for `goreleaser`.
+cosign = "latest"

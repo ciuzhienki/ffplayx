@@ -1,0 +1,75 @@
+# region TEMPLATE MANAGED
+# Project tools and tasks. `.config/mise/conf.d/` holds some template defaults; matching task names here override them.
+# Name tasks `<action>:<target>`, or `<action>` alone if it has no target. Each group (`fmt`, `lint`, `check`, `build`, `test`, `coverage`) runs all `<group>:*` tasks; use another `<action>` to opt out.
+# Keep a task to plain commands that run in Bash, five lines at most, which lint:tasks checks, and move logic to a script `scripts/<name>`, replacing `:` with `/` (e.g., `lint:size` -> `scripts/lint/size`).
+# endregion
+
+[tools]
+# Must match the minor version of the `dioxus` crate.
+"cargo:dioxus-cli" = "0.7"
+
+[env]
+# WebAssembly SIMD, so that LLVM turns the per-pixel loops into SIMD code, for about 65 kB more;
+# the web app then needs a browser with it, such as Chrome 91, Firefox 89, or Safari 16.4 and
+# later. `dx` passes the variable on to `cargo`. The SIMD FFT of `rustfft` (`wasm_simd`) is left
+# out: it adds 300 kB for a few small transforms a frame.
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = "-C target-feature=+simd128"
+
+[vars]
+# The line coverage that coverage:rust measures over both builds, 34.3% for now, below which it fails; raise it as tests are added.
+coverage_floor = 34
+
+# Development
+# Outside the build group, which `ci` runs: check:rust and test:rust compile the desktop player
+# already, and the release profile links it for minutes more.
+[tasks."serve:desktop"]
+description = "Build and start the native FFmpeg desktop player, with the files or options after --"
+run = "cargo run --release --no-default-features --features desktop --"
+
+[tasks."setup:fedora"]
+description = "Install the system packages that building, testing, and checking the player need on Fedora"
+run = "scripts/setup/fedora"
+
+[tasks."setup:rust"]
+description = "Install the Rust toolchain with its components and the WebAssembly target"
+run = "scripts/setup/rust"
+
+# Release
+[tasks."package:web"]
+description = "Pack the release bundle of the web app, which build:dioxus writes, in dist/"
+run = "scripts/package/web"
+
+# Check
+[tasks."check:rust"]
+run = [
+  "cargo clippy --workspace --all-targets -- --deny warnings",
+  "cargo clippy --workspace --all-targets --target wasm32-unknown-unknown -- --deny warnings",
+  "cargo clippy --workspace --all-targets --no-default-features --features desktop -- --deny warnings",
+]
+
+# Test
+# Both builds, instrumented, so that coverage:rust reports on this run rather than running
+# them again.
+[tasks."test:rust"]
+run = [
+  "cargo llvm-cov clean --workspace",
+  "cargo llvm-cov nextest --workspace --no-report --no-tests=warn",
+  "cargo llvm-cov nextest --workspace --no-report --no-default-features --features desktop --no-tests=warn",
+]
+
+[tasks."test:doc"]
+run = "cargo test --doc"
+
+# Coverage
+[tasks."coverage:rust"]
+description = "Report the lines of the web and desktop builds that the last test:rust ran, fail when they are less than vars.coverage_floor percent, and warn below 80%"
+run = [
+  "cargo llvm-cov report || { scripts/log E coverage:rust 'no coverage to report (hint: mise run test first)'; exit 1; }",
+  "cargo llvm-cov report --fail-under-lines {{ vars.coverage_floor }} >/dev/null || { scripts/log E coverage:rust 'line coverage is below the floor of {{ vars.coverage_floor }}% (hint: add tests, or find what lost its tests)'; exit 1; }",
+  "cargo llvm-cov report --fail-under-lines 80 >/dev/null || scripts/log W coverage:rust 'line coverage is below 80% (hint: add tests, and raise vars.coverage_floor to the TOTAL above)'",
+]
+
+[tasks.smoke]
+description = "Play a stereo tone in headless Chromium and check the spectrogram"
+depends = ["build"]
+run = "scripts/smoke"

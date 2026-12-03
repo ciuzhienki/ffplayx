@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks that the Dioxus CLI has the minor version of the dioxus crate in Cargo.lock, since dx builds only the version that it is made for.
+#
+# usage: check/dioxus
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" check/dioxus "$2"; }
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+
+command -v dx >/dev/null || fail "dx not found (hint: mise install)"
+[[ -f Cargo.lock ]] || fail "Cargo.lock is missing (hint: cargo generate-lockfile)"
+cli=$(dx --version | awk '{ print $2 }')
+crate=$(awk '$0 == "name = \"dioxus\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+[[ -n $crate ]] || fail "Cargo.lock has no dioxus crate"
+[[ ${cli%.*} == "${crate%.*}" ]] ||
+  fail "dx is $cli but the dioxus crate is $crate (hint: pin \"cargo:dioxus-cli\" = \"${crate%.*}\" in mise.toml)"

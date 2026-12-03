@@ -1,0 +1,120 @@
+/* The menus of the bottom bar that hold controls of their own: the visuals and the speed. */
+
+/* Visual menu: check boxes that stay open, the scale steps of the bars, and the switch for
+   videos */
+
+.visual-menu {
+	min-width: 240px;
+}
+
+/* Still selectable while a video shows its picture, for when the visuals show. */
+.visual-menu .item.unused {
+	opacity: 0.55;
+}
+
+.visual-menu .item.videos {
+	margin-top: 4px;
+	border-top: 1px solid var(--line);
+	border-radius: 0 0 var(--radius) var(--radius);
+}
+
+/* Which scale the bars use: one lit step for linear or log, none while they are off. */
+.visual-menu .steps {
+	display: flex;
+	gap: 3px;
+	margin-left: auto;
+}
+
+.visual-menu .step {
+	min-width: 30px;
+	padding: 1px 0;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	color: var(--muted);
+	font: 10px var(--mono);
+	text-align: center;
+	text-transform: uppercase;
+}
+
+.visual-menu .step.lit {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: #000;
+}
+
+.visual-menu .tick {
+	display: flex;
+	width: 20px;
+	height: 20px;
+	color: var(--accent);
+}
+
+/* Speed popup: the value, a slider from 0.1x to 16x with its marks, and presets. */
+
+.speed-popup {
+	gap: 6px;
+	width: 300px;
+	padding: 10px 14px 12px;
+}
+
+.speed-value {
+	font-size: 18px;
+	font-weight: 600;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+
+.speed-slider {
+	--thumb-w: 4px;
+	--thumb-h: 12px;
+	--thumb-w-on: 8px;
+	--thumb-h-on: 18px;
+	width: 100%;
+}
+
+.speed-popup .marks {
+	position: relative;
+	height: 16px;
+	margin: 0 2px;
+	color: var(--muted);
+	font-size: 11px;
+}
+
+.speed-popup .marks span {
+	position: absolute;
+	transform: translateX(-50%);
+}
+
+.speed-popup .marks span:first-child {
+	transform: none;
+}
+
+.speed-popup .marks span:last-child {
+	transform: translateX(-100%);
+}
+
+.presets {
+	display: grid;
+	grid-template-columns: repeat(6, 1fr);
+	gap: 4px;
+	margin-top: 4px;
+}
+
+.preset {
+	height: 28px;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: transparent;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.preset:hover {
+	background: var(--hover);
+}
+
+.preset[aria-pressed="true"] {
+	border-color: var(--accent);
+	color: var(--accent);
+}

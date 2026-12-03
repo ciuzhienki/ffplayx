@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<!-- region TEMPLATE MANAGED -->
+<!-- endregion -->
+<html lang="en">
+  <head>
+    <title>{app_title}</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="A media player with FFplay-style visuals that keeps your files on your computer." />
+    <meta name="theme-color" content="#000000" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <script data-languages="en zh-Hans zh-Hant ja ko de fr es" data-base="locales/">
+      // Picks the page's language before the app loads, since browsers judge a page's language as it loads (to offer a translation, or to read it aloud), and starts fetching its table for wording::web::start. Copy it unchanged into the page's <head> as an inline script, which takes its parameters from its own attributes, and which a closing script tag here would end:
+      //
+      //   <script data-languages="en zh-Hans zh-Hant" data-base="locales/" data-cookie="lang"> the contents of this file
+      //
+      // data-languages holds BCP 47 tags, separated by spaces: the default text's language first, then one for each table at data-base, which is relative to the page unless absolute. data-cookie names the cookie that keeps the visitor's choice, as wording::lang::Cookie does; without it, the browser's languages alone decide. wording::check::page_script reads these attributes for a test. The match is the same as wording::lang::negotiate: the saved choice, then the browser's languages, by RFC 4647 Lookup on tags with their likely script and region added (UTS #35, Intl.Locale.maximize).
+      (() => {
+      	const params = document.currentScript.dataset;
+      	const LANGUAGES = (params.languages ?? "").split(/\s+/).filter(Boolean);
+      	const BASE = params.base;
+      	if (LANGUAGES.length === 0 || BASE === undefined) {
+      		throw new Error(
+      			"wording: give the script of lang.js a data-languages and a data-base",
+      		);
+      	}
+      	const likely = (tag) => {
+      		try {
+      			const locale = new Intl.Locale(tag);
+      			// Undetermined, which would otherwise become the most likely language.
+      			return locale.language === "und" ? null : locale.maximize();
+      		} catch {
+      			return null; // Not a language tag, as a cookie may hold.
+      		}
+      	};
+      	const supported = LANGUAGES.map((tag) => [likely(tag), tag]).filter(
+      		([l]) => l,
+      	);
+      	const match = (range) => {
+      		const wanted = likely(range);
+      		if (!wanted) return undefined;
+      		const sameScript = ([l]) =>
+      			l.language === wanted.language && l.script === wanted.script;
+      		const found =
+      			supported.find((s) => sameScript(s) && s[0].region === wanted.region) ??
+      			supported.find(sameScript);
+      		return found?.[1];
+      	};
+      	// Split at the first "=", as wording::lang::Cookie::read does, rather than matched with a RegExp, so that the name needs no escaping.
+      	const saved =
+      		params.cookie &&
+      		document.cookie
+      			.split(";")
+      			.map((c) => c.trim())
+      			.filter((c) => c.includes("="))
+      			.map((c) => [c.slice(0, c.indexOf("=")), c.slice(c.indexOf("=") + 1)])
+      			.find(([name]) => name === params.cookie)?.[1];
+      	const ranges = saved ? [saved, ...navigator.languages] : navigator.languages;
+      	const lang = ranges.map(match).find(Boolean) ?? LANGUAGES[0];
+      	document.documentElement.lang = lang;
+      	window.wording = {
+      		lang,
+      		default: LANGUAGES[0],
+      		texts: lang === LANGUAGES[0] ? null : fetch(`${BASE}${lang}.json`),
+      	};
+      })();
+    </script>
+    <!-- What the app does in the page; it runs before the app starts, see src/page.rs. -->
+    <script src="./ui.js"></script>
+    <script src="./panel.js"></script>
+    <script src="./stage.js"></script>
+  </head>
+  <body>
+    <div id="main"></div>
+  </body>
+</html>

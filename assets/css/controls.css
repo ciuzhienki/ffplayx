@@ -1,0 +1,383 @@
+/* Top and bottom panels: dark at the window edge and clear toward the middle. Both stay
+   above the playlist, so their menus and panels open over it. */
+
+.top,
+.bar {
+	position: absolute;
+	right: 0;
+	left: 0;
+	z-index: 4;
+	text-shadow: var(--shadow);
+	transition: opacity 0.3s;
+}
+
+.top {
+	top: 0;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: var(--top-height);
+	padding: 4px 10px;
+	box-sizing: border-box;
+	background: linear-gradient(
+		to bottom,
+		rgb(0 0 0 / 0.7),
+		rgb(0 0 0 / 0.3) 55%,
+		transparent
+	);
+	font-size: 15px;
+}
+
+.top .group.end {
+	flex: none;
+	margin-left: auto;
+}
+
+.win-sep {
+	width: 1px;
+	height: 14px;
+	margin: 0 6px;
+	background: var(--line);
+}
+
+.icon-button.win-btn .icon {
+	width: 18px;
+	height: 18px;
+}
+
+.icon-button.win-close:hover:not(:disabled) {
+	background: rgb(255 92 92 / 0.22);
+	color: var(--danger);
+}
+
+/* Invisible border strips for native resizing of the desktop window. */
+.win-edge {
+	position: fixed;
+	z-index: 30;
+}
+
+.edge-n {
+	top: 0;
+	right: 6px;
+	left: 6px;
+	height: 5px;
+	cursor: ns-resize;
+}
+
+.edge-s {
+	right: 6px;
+	bottom: 0;
+	left: 6px;
+	height: 5px;
+	cursor: ns-resize;
+}
+
+.edge-w {
+	top: 6px;
+	bottom: 6px;
+	left: 0;
+	width: 5px;
+	cursor: ew-resize;
+}
+
+.edge-e {
+	top: 6px;
+	right: 0;
+	bottom: 6px;
+	width: 5px;
+	cursor: ew-resize;
+}
+
+.edge-nw {
+	top: 0;
+	left: 0;
+	width: 8px;
+	height: 8px;
+	cursor: nwse-resize;
+}
+
+.edge-ne {
+	top: 0;
+	right: 0;
+	width: 8px;
+	height: 8px;
+	cursor: nesw-resize;
+}
+
+.edge-sw {
+	bottom: 0;
+	left: 0;
+	width: 8px;
+	height: 8px;
+	cursor: nesw-resize;
+}
+
+.edge-se {
+	right: 0;
+	bottom: 0;
+	width: 8px;
+	height: 8px;
+	cursor: nwse-resize;
+}
+
+.top .count {
+	margin-right: 10px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.top .count,
+.title {
+	line-height: var(--button);
+}
+
+/* Keep the 10px left mask gutter inside padding-left so switching into scrolling never
+   shifts or dims the first character of the title. */
+.top .title {
+	flex: 1;
+	margin-left: 2px;
+	padding-left: 10px;
+	box-sizing: border-box;
+}
+
+/* Single-direction continuous marquee shared by the top bar title and the current playlist
+   track. The duplicate copy lives in `::after` so `textContent` stays the single title. */
+.marquee {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.marquee-track {
+	display: inline-flex;
+	width: max-content;
+}
+
+.hover-marquee:not(.scrolling) .marquee-track {
+	display: inline;
+}
+
+.marquee-item {
+	flex: none;
+}
+
+.marquee.scrolling {
+	mask-image: linear-gradient(
+		to right,
+		transparent,
+		#000 10px,
+		#000 calc(100% - 18px),
+		transparent
+	);
+}
+
+.marquee.scrolling .marquee-item,
+.marquee.scrolling .marquee-track::after {
+	padding-right: 48px;
+}
+
+.marquee.scrolling .marquee-track::after {
+	flex: none;
+	content: attr(data-text);
+
+	@media (prefers-reduced-motion: reduce) {
+		display: none;
+	}
+}
+
+.marquee.scrolling .marquee-track {
+	animation: marquee var(--duration) linear infinite;
+
+	@media (prefers-reduced-motion: reduce) {
+		animation: none;
+	}
+}
+
+.player.paused .marquee.scrolling .marquee-track {
+	animation-play-state: paused;
+}
+
+@keyframes marquee {
+	0%,
+	10% {
+		transform: translateX(0);
+	}
+	100% {
+		transform: translateX(-50%);
+	}
+}
+
+.bar {
+	bottom: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	gap: 2px;
+	height: var(--bar-height);
+	padding: 0 14px 8px;
+	box-sizing: border-box;
+	background: linear-gradient(
+		to top,
+		rgb(0 0 0 / 0.75),
+		rgb(0 0 0 / 0.35) 55%,
+		transparent
+	);
+}
+
+.player.idle {
+	cursor: none;
+}
+
+.player.idle .top,
+.player.idle .bar {
+	opacity: 0;
+}
+
+/* The lock buttons float symmetrically at the left and right edges, over the stage; while
+   the screen is locked they are the only controls that show. Sitting below .panel lets an
+   open playlist naturally cover the button on its side. */
+.lock {
+	position: absolute;
+	top: 50%;
+	z-index: 2;
+	width: 44px;
+	height: 44px;
+	border-radius: 50%;
+	background: rgb(0 0 0 / 0.45);
+	transform: translateY(-50%);
+	transition:
+		opacity 0.3s,
+		background 0.15s;
+
+	/* Only a touch screen needs a lock; a mouse or a pen can neither tap the stage by accident
+	   nor hold it in a pocket. A laptop with a touch screen counts, and it changes with the
+	   devices. */
+	@media not (any-pointer: coarse) {
+		display: none;
+	}
+}
+
+.lock.left {
+	left: 12px;
+}
+
+.lock.right {
+	right: 12px;
+}
+
+.lock[aria-pressed="true"] {
+	color: var(--accent);
+}
+
+.player.idle .lock {
+	opacity: 0;
+	pointer-events: none;
+}
+
+.player.locked .top,
+.player.locked .bar,
+.player.locked .panel,
+.player.locked .hint {
+	display: none;
+}
+
+.timeline {
+	position: relative;
+}
+
+/* Thumbnail and timestamp preview shown above the slider while scrubbing. */
+.scrub-preview {
+	--half: 36px;
+	position: absolute;
+	bottom: calc(100% + 10px);
+	left: clamp(var(--half), var(--pos, 0%), calc(100% - var(--half)));
+	z-index: 12;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--popup);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.55);
+	transform: translateX(-50%);
+	pointer-events: none;
+}
+
+.scrub-preview.with-video {
+	--half: 108px;
+	padding: 4px;
+}
+
+.scrub-frame {
+	display: block;
+	width: 208px;
+	height: 117px;
+	border-radius: 4px;
+	background: #000;
+	object-fit: contain;
+}
+
+.scrub-time {
+	color: var(--fg);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.2;
+}
+
+.progress {
+	display: block;
+	width: 100%;
+	/* As tall as the smallest target that WCAG 2.2 allows, in the room of the thinner slider. */
+	height: 24px;
+	margin-block: -4px;
+}
+
+/* The A-B loop over the progress track: a band from A to B, or a mark at A alone. */
+.ab-loop {
+	position: absolute;
+	top: 50%;
+	height: 11px;
+	min-width: 2px;
+	box-sizing: border-box;
+	border-inline: 2px solid #ffd27a;
+	background: rgb(255 210 122 / 0.25);
+	transform: translateY(-50%);
+	pointer-events: none;
+}
+
+.controls {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.group {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+}
+
+.time {
+	margin-left: 8px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.volume {
+	display: flex;
+	align-items: center;
+}
+
+.volume-slider {
+	--thumb-w: 4px;
+	--thumb-h: 10px;
+	--thumb-w-on: 7px;
+	--thumb-h-on: 16px;
+	width: 80px;
+}

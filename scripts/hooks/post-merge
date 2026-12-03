@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Deletes the local branches that a merge or pull into main has just merged, except the maintenance branches, which stay while they are supported.
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" post-merge "$2"; }
+
+[[ $(git symbolic-ref -q --short HEAD || true) == main ]] || exit 0
+git rev-parse -q --verify ORIG_HEAD >/dev/null 2>&1 || exit 0
+# ORIG_HEAD is main before the merge, so a branch that it already contained, such as one just created, is not taken for merged.
+git for-each-ref --merged HEAD --no-merged ORIG_HEAD --format='%(refname:short)' refs/heads |
+  while IFS= read -r branch; do
+    [[ $branch == main || $branch == maintenance/* ]] && continue
+    git branch -q -d "$branch"
+    log I "deleted $branch, merged into main"
+  done

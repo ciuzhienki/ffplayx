@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Formats the Rust code with cargo fmt, which takes packages rather than files. With LS_FILES=staged, which the pre-commit hook sets, it formats only the staged files: the others get back what cargo fmt changes in them, and when cargo fmt fails, as on a syntax error in one of the others, rustfmt formats each staged file of a package on its own.
+#
+# usage: [LS_FILES=staged] fmt/rust
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" fmt/rust "$2"; }
+cd "$(dirname "$0")/../.."
+# Not --all, which also formats path dependencies, such as a local crate patched in.
+[[ ${LS_FILES:-} == staged ]] || exec cargo fmt
+
+root=$(pwd -P)
+staged=$(scripts/ls-files '*.rs' | while IFS= read -r -d '' file; do printf '%s\n' "$root/$file"; done)
+[[ -n $staged ]] || exit 0
+
+tmp=$(mktemp -d)
+# cargo fmt names each file that it would change by its absolute path.
+(cargo fmt -- --check -l 2>/dev/null || true) | grep -vxF -f <(printf '%s\n' "$staged") >"$tmp/outside" || true
+# shellcheck disable=SC2329 # The trap calls it.
+restore() {
+  local n=0 file
+  while IFS= read -r file; do
+    n=$((n + 1))
+    [[ ! -f $tmp/$n ]] || cp -p "$tmp/$n" "$file"
+  done <"$tmp/outside"
+  rm -rf "$tmp"
+}
+trap restore EXIT
+n=0
+while IFS= read -r file; do
+  n=$((n + 1))
+  cp -p "$file" "$tmp/$n"
+done <"$tmp/outside"
+if cargo fmt 2>/dev/null; then
+  exit
+fi
+
+metadata=$(cargo metadata --no-deps --offline --format-version 1)
+status=0
+while IFS= read -r file; do
+  # The edition is that of the package in the nearest directory above the file.
+  edition=$(jq -r --arg file "$file" '[.packages[] | {dir: (.manifest_path | rtrimstr("Cargo.toml")), edition} | select(.dir as $dir | $file | startswith($dir))] | max_by(.dir | length) | .edition // empty' <<<"$metadata")
+  [[ -n $edition ]] || continue
+  if ! (cd "$(dirname "$file")" && rustfmt --edition "$edition" <"$file" >"$tmp/formatted"); then
+    log E "${file#"$root"/} has a syntax error"
+    status=1
+  elif ! cmp -s "$tmp/formatted" "$file"; then
+    cat "$tmp/formatted" >"$file"
+  fi
+done <<<"$staged"
+exit "$status"

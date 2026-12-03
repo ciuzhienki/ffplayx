@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# region TEMPLATE MANAGED
+# Run once per clone.
+#
+# usage: init
+set -euo pipefail
+
+# The hooks beside this script, found before any cd.
+HOOKS=$(cd "$(dirname "$0")/hooks" && pwd)
+SCRIPTS=$(cd "$(dirname "$0")" && pwd)
+LOG=$SCRIPTS/log
+cd "$(git rev-parse --show-toplevel)"
+(($# == 0)) || {
+  "$LOG" E init "usage: init"
+  exit 1
+}
+
+git config core.hooksPath "${HOOKS#"$PWD"/}"
+git config fetch.prune true
+"$SCRIPTS/vale-styles" --sync
+# endregion

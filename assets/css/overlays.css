@@ -1,0 +1,349 @@
+/* Overlays on the stage */
+
+.hint {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 0 16px;
+	color: var(--muted);
+	text-align: center;
+}
+
+.hint .text-button {
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--fg);
+}
+
+.hint .text-button:hover {
+	background: var(--hover);
+}
+
+.hint .touch {
+	display: none;
+}
+
+/* Touch screens, where nothing can be dropped. */
+.hint .drop {
+	@media (hover: none) and (pointer: coarse) {
+		display: none;
+	}
+}
+
+.hint .touch {
+	@media (hover: none) and (pointer: coarse) {
+		display: block;
+	}
+}
+
+/* Notices, warnings, and errors: in the middle of the window, above every panel. */
+.alerts {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 0 16px;
+	pointer-events: none;
+}
+
+.notice,
+.message {
+	max-width: min(560px, 100%);
+	box-sizing: border-box;
+	padding: 8px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--popup);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
+.notice {
+	animation: fade-out 2.5s ease-in forwards;
+}
+
+.notice.warning {
+	border-color: rgb(255 196 92 / 0.5);
+	color: #ffd27a;
+	animation-duration: 6s;
+}
+
+/* Stays until a click or `Esc` dismisses it: news such as the end of the playlist, or an error in red. */
+.message {
+	pointer-events: auto;
+	cursor: pointer;
+}
+
+.message.error {
+	border-color: rgb(255 123 123 / 0.5);
+	background: rgb(60 10 10 / 0.95);
+	color: var(--danger);
+}
+
+/* A panic: the player may no longer work, so this covers the top until the page reloads. */
+.crash {
+	position: fixed;
+	top: 8px;
+	left: 50%;
+	z-index: 100;
+	max-width: min(720px, calc(100% - 32px));
+	box-sizing: border-box;
+	padding: 10px 14px;
+	border: 1px solid rgb(255 123 123 / 0.5);
+	border-radius: var(--radius);
+	background: rgb(60 10 10 / 0.97);
+	color: var(--danger);
+	font: 13px / 1.5 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	transform: translateX(-50%);
+	user-select: text;
+}
+
+@keyframes fade-out {
+	0%,
+	70% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+/* The statistics panel of the backtick key: monospaced lines in the manner of FFplay, over the
+   stage at the top left. It takes no clicks, so the stage under it still answers them. */
+.stats {
+	position: fixed;
+	top: calc(var(--top-height) + 6px);
+	left: 12px;
+	z-index: 25;
+	max-width: min(960px, calc(100vw - 24px));
+	max-height: calc(100vh - var(--top-height) - var(--bar-height) - 12px);
+	overflow: auto;
+	padding: 8px 12px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: rgb(12 12 16 / 0.92);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+	backdrop-filter: blur(6px);
+	font: 12px / 1.45 var(--mono);
+	font-variant-numeric: tabular-nums;
+	cursor: text;
+	user-select: text;
+}
+
+.stats header {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 16px;
+}
+
+.stats h2,
+.stats h3 {
+	margin: 0;
+	font: 600 11px / 1.6 var(--font);
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.stats h2 {
+	color: var(--fg);
+}
+
+.stats h3 {
+	margin-top: 6px;
+	color: var(--accent);
+}
+
+.stats .stats-key {
+	display: flex;
+	align-items: baseline;
+	gap: 4px;
+	color: var(--muted);
+	font: 11px var(--font);
+}
+
+/* A long stream line wraps, indented under its start, rather than losing its end. */
+.stats .lines > div {
+	padding-left: 4ch;
+	color: var(--fg);
+	text-indent: -4ch;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* Track details and help, opening below their buttons at the top right */
+
+.info-panel,
+.help-panel {
+	padding: 10px 14px;
+	font-size: 13px;
+	white-space: normal;
+}
+
+.info-panel {
+	width: min(440px, calc(100vw - 16px));
+	box-sizing: border-box;
+}
+
+.info,
+.keys {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 2px 12px;
+	margin: 0;
+}
+
+.info {
+	font: 12px / 1.5 var(--mono);
+}
+
+.info-panel .cover {
+	display: block;
+	max-width: 128px;
+	max-height: 128px;
+	margin-bottom: 10px;
+	border-radius: 4px;
+}
+
+.info dt,
+.keys dd {
+	color: var(--muted);
+}
+
+.info dd,
+.keys dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.help-panel {
+	width: min(560px, calc(100vw - 16px));
+	box-sizing: border-box;
+	max-height: calc(100vh - var(--top-height) - 24px);
+	overflow-y: auto;
+}
+
+.help .version {
+	margin: 0 0 8px;
+}
+
+.keys {
+	grid-template-columns: auto 1fr auto 1fr;
+	gap: 4px 10px;
+	align-items: baseline;
+}
+
+.keys dt {
+	display: flex;
+	gap: 3px;
+	justify-content: flex-end;
+}
+
+kbd {
+	min-width: 1.4em;
+	padding: 0 5px;
+	border: 1px solid var(--line);
+	border-bottom-width: 2px;
+	border-radius: 4px;
+	background: rgb(255 255 255 / 0.06);
+	font: 12px / 1.5 var(--mono);
+	text-align: center;
+}
+
+.keys {
+	@media (max-width: 560px) {
+		grid-template-columns: auto 1fr;
+	}
+}
+
+video::cue {
+	background: rgb(0 0 0 / 0.65);
+	font-family: var(--font);
+}
+
+/* Lift subtitles above the bar while it shows; only Chromium can move the cue box. */
+.picture::-webkit-media-text-track-container {
+	transition: transform 0.3s;
+
+	@media (prefers-reduced-motion: reduce) {
+		transition: none;
+	}
+}
+
+.player:not(.idle, .locked) .picture::-webkit-media-text-track-container {
+	transform: translateY(calc(16px - var(--bar-height)));
+}
+
+/* Narrow windows and phones: the controls take two rows, with playback and the time at the
+   bottom, where thumbs reach, and the other buttons above. */
+:root {
+	@media (max-width: 640px) {
+		--bar-height: 136px;
+	}
+}
+
+.controls {
+	@media (max-width: 640px) {
+		flex-wrap: wrap-reverse;
+		justify-content: center;
+		row-gap: 4px;
+	}
+}
+
+.controls .group {
+	@media (max-width: 640px) {
+		flex-basis: 100%;
+		justify-content: center;
+	}
+}
+
+.volume-slider {
+	@media (max-width: 640px) {
+		display: none;
+	}
+}
+
+:root {
+	@media (max-width: 360px) {
+		--button: 34px;
+	}
+}
+
+.bar {
+	@media (max-width: 360px) {
+		padding-inline: 10px;
+	}
+}
+
+/* Touch screens set the volume with the device's own keys, and iOS ignores a page's volume. */
+.volume {
+	@media (pointer: coarse) {
+		display: none;
+	}
+}
+
+.stage {
+	-webkit-touch-callout: none;
+	user-select: none;
+}
+
+button,
+input {
+	touch-action: manipulation;
+}
+
+.player [hidden],
+.visuals [hidden] {
+	display: none;
+}

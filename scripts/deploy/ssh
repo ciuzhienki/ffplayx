@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Ships files and directories to a server over ssh as a release, in the layout of Capistrano, then points current at it; or, with -b, points current back at the release before it. A task of mise.toml passes the options of the project, such as its server.
+#
+# usage: deploy/ssh (-s <source>... | -b) [-k <count>] [-r <command>] <host> [<path>]
+#   -s       ship the source, relative to the working directory; repeatable. A directory puts its contents, and a file itself, at the top of the release, where no two sources may give the same name
+#   -b       roll back: point current at the release before it, and ship no source
+#   -k       how many releases stay on the server (default: 3); a task in mise.toml passes another
+#   -r       run the command on the server in <path>/current after the switch, such as one that restarts the service
+#   host     an ssh destination, preferably a Host entry of ~/.ssh/config, which gives the user, the address, and the port
+#   path     the directory of the project on the server (default: /srv/<name of the working directory>)
+#
+# Environment:
+#   RSYNC_RSH             the remote shell of rsync, and of the commands on the server: ssh, or a command that takes a host and a command as ssh does (default: ssh)
+#
+# Server layout, in which the service runs with <path>/current as its working directory:
+#   <path>/releases/<UTC time>/  the sources of each deploy, named by the clock of the server to the microsecond; a file unchanged since the release before is a hard link to it
+#   <path>/current -> releases/<UTC time>
+set -euo pipefail
+
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" deploy/ssh "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+SSH=${RSYNC_RSH:-ssh}
+rollback=0 sources=() keep=3 restart=''
+while getopts s:bk:r: option; do
+  case $option in
+  s) sources+=("$OPTARG") ;;
+  k) keep=$OPTARG ;;
+  b) rollback=1 ;;
+  r) restart=$OPTARG ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($# >= 1 && $# <= 2)) || usage
+((rollback || ${#sources[@]})) ||
+  fail "nothing to ship (hint: pass -s <source>, or give the sources in a task of mise.toml; -b rolls back)"
+
+# A task passes its sources with -b too, which ships none. rsync takes the contents of a directory given with a trailing slash, and reads a name with a colon as remote unless ./ comes before it.
+uploads=()
+declare -A shipped=()
+claim() {
+  [[ -z ${shipped[$1]:-} ]] || fail "'$1' comes from both ${shipped[$1]} and $2"
+  shipped[$1]=$2
+}
+if ((! rollback)); then
+  shopt -s nullglob dotglob
+  for source in "${sources[@]}"; do
+    upload=$source
+    [[ $upload == /* ]] || upload=./$upload
+    if [[ -d $upload ]]; then
+      upload=${upload%/}/
+      for entry in "$upload"*; do
+        claim "${entry##*/}" "$source"
+      done
+    elif [[ -L $upload ]]; then
+      fail "$source is a link, which would not reach the server as its file (hint: name its target)"
+    elif [[ -f $upload ]]; then
+      claim "${upload##*/}" "$source"
+    else
+      fail "no file or directory $source to ship"
+    fi
+    uploads+=("$upload")
+  done
+  shopt -u nullglob dotglob
+fi
+host=$1
+path=${2:-/srv/$(basename "$PWD")}
+path=${path%/}
+[[ $keep =~ ^[1-9][0-9]*$ ]] || fail "-k takes a positive number, not '$keep'"
+
+# ssh -G prints the settings that ssh would use, without connecting; another remote shell has none to print.
+read -r shell _ <<<"$SSH"
+# -T gives ssh no terminal: a RequestTTY in ~/.ssh/config would give one, which ends each line with CRLF and corrupts the names and the uploads.
+[[ ${shell##*/} != ssh ]] || SSH="$SSH -T"
+if [[ ${shell##*/} == ssh ]]; then
+  # shellcheck disable=SC2086 # RSYNC_RSH may hold a command with its options.
+  config=$($SSH -G -- "$host") || fail "ssh cannot read the settings for '$host'"
+  user=$(awk '$1 == "user" { print $2; exit }' <<<"$config")
+  address=$(awk '$1 == "hostname" { print $2; exit }' <<<"$config")
+  if [[ $host != *@* && $address == "$host" && $user == "$(id -un)" ]]; then
+    log W "no ssh settings for '$host', so ssh connects as $user (hint: add a Host entry to ~/.ssh/config)"
+  fi
+  host_name=$user@$address
+fi
+log I "server ${host_name:-$host}:$path"
+
+# Runs a Bash script in <path> on the server, with the arguments quoted as $1, $2, and so on.
+remote() {
+  local script=$1 args
+  shift
+  printf -v args ' %q' "$path" "$@"
+  # shellcheck disable=SC2086 # RSYNC_RSH may hold a command with its options.
+  $SSH "$host" "bash -s --$args" <<<"set -euo pipefail; mkdir -p \"\$1\"; cd \"\$1\"; shift; $script"
+}
+
+if ((rollback)); then
+  # shellcheck disable=SC2016 # Expanded on the server.
+  remote '
+    shopt -s nullglob
+    current=$(readlink current) || { echo "no current release" >&2; exit 1; }
+    previous=""
+    for release in releases/*/; do
+      release=${release%/}
+      [[ $release < $current ]] && previous=$release
+    done
+    [[ -n $previous ]] || { echo "no release before $current" >&2; exit 1; }
+    ln -sfn "$previous" current.tmp && mv -T current.tmp current
+    echo "current -> $previous"
+    [[ -z $1 ]] || (cd current && eval "$1")' "$restart"
+  log I "rollback: completed"
+  exit
+fi
+
+# The server names the release by its own clock, to the microsecond, so that the deploys of every machine sort by time, and two in one second do not share a directory.
+# shellcheck disable=SC2016 # Expanded on the server.
+names=$(remote 'mkdir -p releases; echo "$(date -u +%Y%m%d-%H%M%S.%6N) $(readlink current || true)"')
+read -r release previous <<<"$names"
+[[ $release =~ ^[0-9]{8}-[0-9]{6}\.[0-9]{6}$ ]] ||
+  fail "the server names the release '$release' (hint: its date needs %N, as that of GNU coreutils has)"
+previous=${previous##*/}
+log I "upload $release"
+# The service and the web server run as other users, so the files are readable by all. rsync takes a file of the same size and modification time as unchanged, and the time to the nanosecond (rsync 3.1.3 or later on both ends) tells a file rebuilt within the second of the release before.
+rsync -az --modify-window=-1 --delete --chmod=go+rX,go-w -e "$SSH" ${previous:+--link-dest="../$previous"} \
+  "${uploads[@]}" "$host:$path/releases/$release/"
+
+# Switches current, and removes the oldest releases but never the new current one: the names sort by time, unless an earlier deploy named them in another time zone.
+# shellcheck disable=SC2016 # Expanded on the server.
+remote '
+  shopt -s nullglob
+  ln -sfn "releases/$1" current.tmp && mv -T current.tmp current
+  echo "current -> releases/$1"
+  releases=(releases/*/)
+  old=$((${#releases[@]} - $2))
+  for ((i = 0; i < old; i++)); do
+    [[ ${releases[i]%/} == "releases/$1" ]] || rm -rf "${releases[i]}"
+  done
+  [[ -z $3 ]] || (cd current && eval "$3")' "$release" "$keep" "$restart"
+log I "$release: completed"

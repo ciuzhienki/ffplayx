@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks that every manifest of scripts/version/ has the version of the last v<version> tag, or 0.1.0, the first version, before any tag, so that only scripts/release changes it.
+#
+# usage: check/version
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" check/version "$2"; }
+cd "$ROOT"
+
+shopt -s nullglob
+modules=(scripts/version/*)
+((${#modules[@]})) || exit 0
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  log E "no commits yet (hint: make the initial commit first)"
+  exit 1
+fi
+if last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); then
+  expected=${last#v}
+  hint="mise run release sets it"
+else
+  # The first release only tags the initial commit, so its manifests already have the version.
+  hint="set it, then git commit --amend"
+  expected=$(convco version --bump) || {
+    log E "convco cannot compute the first version"
+    exit 1
+  }
+fi
+status=0
+for module in "${modules[@]}"; do
+  current=$("$module")
+  if [[ $current != "$expected" ]]; then
+    log E "${module#scripts/version/} is at $current, not $expected (hint: $hint)"
+    status=1
+  fi
+done
+exit "$status"

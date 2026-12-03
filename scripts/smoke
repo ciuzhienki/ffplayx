@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Plays a stereo test tone in headless Chromium and checks the spectrogram it draws, and the
+# page against WCAG with `axe-core` in each state that the test passes through.
+# Requires a release build (mise run build), ffmpeg with libvpx and libopus, node, python3,
+# Chromium, and the `axe-core` of .config/mise/conf.d/web.toml (mise install).
+#
+# usage: [PUBLIC=<bundle>] [ONLINE=1] [SCREENSHOT=<png>] [AXE=<axe.min.js>] smoke
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LOG=$ROOT/scripts/log
+# PUBLIC can point at another bundle, for example a debug build.
+PUBLIC=${PUBLIC:-$ROOT/target/dx/ffplayx/release/web/public}
+HTTP_PORT=${HTTP_PORT:-8765}
+CDP_PORT=${CDP_PORT:-9333}
+CHROME=${CHROME:-$(command -v chromium-browser || command -v chromium || command -v google-chrome || true)}
+
+fail() {
+  "$LOG" E smoke "$1"
+  exit 1
+}
+[[ -f "$PUBLIC/index.html" ]] || fail "missing $PUBLIC (hint: run mise run build)"
+[[ -n $CHROME ]] || fail "Chromium not found (hint: set CHROME)"
+# The script of the npm package that .config/mise/conf.d/web.toml names.
+if [[ -z ${AXE:-} ]]; then
+  axe_dir=$(mise where npm:axe-core 2>/dev/null) || fail "axe-core is not installed (hint: run mise install)"
+  AXE=$(find "$axe_dir" -path '*/axe-core/axe.min.js' -print -quit)
+fi
+[[ -f $AXE ]] || fail "axe.min.js not found (hint: run mise install, or set AXE)"
+export AXE
+
+WORK=$(mktemp -d)
+cleanup() {
+  local pids
+  pids=$(jobs -p)
+  if [[ -n $pids ]]; then
+    # shellcheck disable=SC2086 # one argument per PID
+    kill $pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    wait $pids 2>/dev/null || true
+  fi
+  # Chromium's child processes may write its profile for a moment after it exits.
+  for _ in $(seq 20); do
+    rm -rf "$WORK" 2>/dev/null && return
+    sleep 0.2
+  done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+ffmpeg -nostdin -hide_banner -loglevel error \
+  -f lavfi -i "sine=f=1000:d=20" -f lavfi -i "sine=f=3000:d=20" \
+  -filter_complex "[0][1]amerge=inputs=2" -ac 2 "$WORK/tone-1.wav"
+# Shuffle picks the first track at random, so both playlist entries carry the same tone.
+cp "$WORK/tone-1.wav" "$WORK/tone-2.wav"
+# A folder to drop, with two tracks and a playlist that names one of them, which adding
+# the folder leaves alone.
+mkdir "$WORK/album"
+cp "$WORK/tone-1.wav" "$WORK/album/tone-3.wav"
+cp "$WORK/tone-1.wav" "$WORK/album/tone-4.wav"
+printf '#EXTM3U\ntone-3.wav\n' >"$WORK/album/album.m3u"
+# The playlist names the tones from other folders, as playlists made elsewhere do.
+printf '#EXTM3U\n#EXTINF:20,Tone B\n/elsewhere/music/tone-2.wav\n#EXTINF:20,Tone A\nC:\\Music\\tone-1.wav\n' >"$WORK/list.m3u8"
+printf '1\n00:00:00,000 --> 00:01:00,000\nHello subtitles\n' >"$WORK/tone.srt"
+# Subtitles named after no file, which go with the track that plays.
+printf '1\n00:00:00,000 --> 00:01:00,000\nHello other\n' >"$WORK/other.srt"
+# A video with subtitles, for the switch that shows the visuals instead of its picture.
+ffmpeg -nostdin -hide_banner -loglevel error \
+  -f lavfi -i "testsrc=size=320x180:rate=15:d=20" -f lavfi -i "sine=f=500:d=20" \
+  -c:v libvpx -b:v 300k -c:a libopus "$WORK/clip.webm"
+printf '1\n00:00:00,000 --> 00:01:00,000\nHello clip\n' >"$WORK/clip.srt"
+# A tagged file with a cover.
+ffmpeg -nostdin -hide_banner -loglevel error \
+  -f lavfi -i "color=c=orange:s=64x64:d=1" -frames:v 1 "$WORK/cover.png"
+ffmpeg -nostdin -hide_banner -loglevel error \
+  -f lavfi -i "sine=f=700:d=20" -i "$WORK/cover.png" -map 0 -map 1 -c:a flac -c:v png \
+  -disposition:v attached_pic -metadata title=Song -metadata artist=Band \
+  -metadata album=Album -metadata track=3/12 "$WORK/tagged.flac"
+# A file that is not media, and one that the test deletes after adding it.
+printf 'not audio\n' >"$WORK/broken.wav"
+cp "$WORK/tone-1.wav" "$WORK/gone.wav"
+
+python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PUBLIC" >/dev/null 2>&1 &
+# The checks read English text, so the browser asks for English whatever the system's
+# language; the test switches to Chinese once to check the translations.
+LANG=en_US.UTF-8 LANGUAGE=en_US "$CHROME" --headless=new --no-sandbox --disable-gpu \
+  --disable-dev-shm-usage --no-first-run --lang=en-US --accept-lang=en-US \
+  --user-data-dir="$WORK/profile" --remote-debugging-port="$CDP_PORT" --no-proxy-server \
+  --autoplay-policy=no-user-gesture-required --window-size=1000,700 about:blank >/dev/null 2>&1 &
+
+for _ in $(seq 50); do
+  curl -sf "http://127.0.0.1:$CDP_PORT/json/version" >/dev/null && break
+  sleep 0.2
+done
+
+node "$ROOT/scripts/smoke.mjs" "$CDP_PORT" "http://127.0.0.1:$HTTP_PORT/" \
+  "${SCREENSHOT:-$ROOT/target/smoke.png}" "$WORK"

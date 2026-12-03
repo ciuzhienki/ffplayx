@@ -1,0 +1,33 @@
+# Publishes the files that CI built in dist/ as the release of the tag at HEAD, and builds
+# nothing itself. It writes SHA256SUMS of them, which `cosign` signs without a key: Sigstore ties
+# the signature, `SHA256SUMS.sigstore.json`, to the workflow that the OIDC token of the CI names,
+# which `cosign verify-blob` checks. A release takes every file as a draft before it is published,
+# as an immutable release needs. The token of the forge picks it: GITHUB_TOKEN, GITLAB_TOKEN, or
+# GITEA_TOKEN for Gitea and Forgejo, whose address `gitea_urls` then gives.
+#
+# CI runs `goreleaser release --clean --release-notes <file>`, which takes the notes from the file
+# instead of a list of the commits.
+version: 2
+project_name: ffplayx
+# Not dist/, which holds the files and which --clean empties.
+dist: target/goreleaser
+builds:
+  # Any builder but that of Go, which would look for a Go module.
+  - builder: rust
+    skip: true
+checksum:
+  name_template: SHA256SUMS
+  extra_files:
+    - glob: dist/*
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+release:
+  extra_files:
+    - glob: dist/*

@@ -1,0 +1,69 @@
+# TEMPLATE MANAGED
+# Std.Punctuation.OxfordComma of Std as of 2026-11-30, under the license in NOTICE.txt, whose comments explain its four guards, with two more. An item that opens with "with", "without", "including", "excluding", "such", or "like", with a preposition such as "for", "in", "by", or "through", with "not", "instead", "as", or "than", or with a participle, a word in -ing that "and" or "or" does not follow, or one in -ed that a preposition follows, modifies what comes before it, so the comma does not end a list item. In a real list, the comma of the next item still fires: one of single words, such as "parsing, linting and formatting", one of adjectives, such as "nested structs", and one whose item before the comma has a word in -ing too, such as "opening an issue, sending an email or posting a message". A sentence that opens with "to" exempts its first comma, as one that opens with "when" does.
+extends: existence
+message: "Missing serial comma before '%s'."
+scope: sentence
+nonword: true
+tokens:
+  - '(?<!^(?i:when|whenever|while|if|unless|until|although|though|because|since|after|before|once|whereas|whether|as|to)\b[^,]{0,80}),\s(?!(?:which|who|whom|whose|that|where|when|while|because|since|although|though|if|unless|so|but|and|or|however|therefore|thus|specifically|especially|namely|then|take|see|note|consider|make|use|either|neither|with|without|including|excluding|such|like|for|in|on|at|by|through|via|from|into|onto|within|over|under|between|among|across|during|against|toward|towards|per|not|instead|as|than|unlike|plus|except)\b)(?!(?<!\w+ing\b[^,]{0,60},\s)\w+ing\s+(?!(?:and|or)\b))(?!\w+ed\s+(?:by|in|on|with|for|to|from|as|at|into|via|under|over|through|using)\b)(?!(?i:i|you|we|they|he|she|it)\s+(?!(?:and|or)\b))(?:(?!\b(?:is|are|was|were|has|have|had|be|been|being|will|would|can|could|should|may|might|must|do|does|did)\b)\w+ ){0,4}\w+ (?:and|or) (?:(?!\b(?:is|are|was|were|has|have|had|be|been|being|will|would|can|could|should|may|might|must|do|does|did)\b)\w+ ){0,4}\w+(?:[.?!]|$)'
+  - '^(?!(?i:(?:when|whenever|while|if|unless|until|although|though|because|since|after|before|once|whereas|whether|as|who|which|that|however|therefore|thus|meanwhile|also|then|now|here|there|today|tomorrow|yesterday|soon|later|often|sometimes|again|instead|otherwise|still|yet|overall|first|second|third|next|last|in|on|at|by|for|with|without|within|from|to|of|under|over|during|via|per|between|among|across|around|near|inside|outside|beyond|behind|above|below|despite|regardless|according|unlike|like|through|throughout|toward|towards|upon|against|amid|beside|besides|except|versus|onto|into|about|along|yes|no|ok|okay|well|right|true|indeed|note|see|say|consider|imagine|suppose|recall|remember|is|are|was|were|has|have|had|be|been|being|will|would|can|could|should|may|might|must|do|does|did)\b))(?!(?:\w+ ){0,2}\w+ly,)(?:(?!(?i:who|which|that)\b)\w+ ){0,3}(?!(?i:who|which|that)\b)\w+,\s(?!(?:which|who|whom|whose|that|where|when|while|because|since|although|though|if|unless|so|but|and|or|however|therefore|thus|specifically|especially|namely|then|take|see|note|consider|make|use|either|neither|before|after|until|once|during|despite|whatever|than|with|without|including|excluding|such|like)\b)(?!(?:of|by|for|with|to|from|in|on|at|through)\s+(?:which|whose|whom)\b)(?!(?i:i|you|we|they|he|she|it)\b)(?:(?!\b(?:is|are|was|were|has|have|had|be|been|being|will|would|can|could|should|may|might|must|do|does|did)\b)\w+ ){0,2}\w+ (?:and|or) (?:(?!\b(?:is|are|was|were|has|have|had|be|been|being|will|would|can|could|should|may|might|must|do|does|did)\b)\w+ )?(?!(?i:i|you|we|they|he|she|it)\b)\w+(?= (?:is|are|was|were|has|have|had|will|would|can|could|should|may|might|must|do|does|did)\b)'
+tests:
+  - name: fires
+    input: >
+      The installer copies binaries, styles and vocabularies.
+    want: |
+      1:30:House.oxford-comma:Missing serial comma before ', styles and vocabularies.'.
+
+  - name: fires-after-infinitive
+    input: >
+      To build it, you need cargo, rustup and zig.
+    want: |
+      1:28:House.oxford-comma:Missing serial comma before ', rustup and zig.'.
+
+  - name: clean
+    input: >
+      The installer copies binaries, styles, and vocabularies.
+    want: ""
+
+  - name: clean-infinitive
+    input: >
+      To uninstall, remove the dependency and the script.
+    want: ""
+
+  - name: clean-modifier
+    input: >
+      Language negotiation on the server, with the likely script and region from ICU4X.
+    want: ""
+
+  - name: clean-preposition
+    input: >
+      The crate runs the same code, in the browser or in a terminal.
+    want: ""
+
+  - name: clean-participle
+    input: >
+      The future is polled twice, leading to confusing and incorrect output.
+    want: ""
+
+  - name: clean-past-participle
+    input: >
+      An image holds its pixels, represented by a width and height.
+    want: ""
+
+  - name: fires-participles
+    input: >
+      The hook runs parsing, linting and formatting.
+    want: |
+      1:22:House.oxford-comma:Missing serial comma before ', linting and formatting.'.
+
+  - name: fires-gerund-phrases
+    input: >
+      Report it by opening an issue, sending an email or posting a message.
+    want: |
+      1:30:House.oxford-comma:Missing serial comma before ', sending an email or posting a message.'.
+
+  - name: fires-adjective
+    input: >
+      It serializes enums, nested structs and arrays.
+    want: |
+      1:20:House.oxford-comma:Missing serial comma before ', nested structs and arrays.'.

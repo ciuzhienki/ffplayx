@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks pages of the app against WCAG 2.2 at level AA with axe-core, in headless Chromium: each in the light and the dark color scheme, at the size of a desktop and of a phone. It builds the release bundle with build:dioxus, which ships, or with -d the bundle of the dev profile of Cargo, which builds again in about a quarter of the time and shows the same page unless a setting of the release profile changes it.
+#
+# usage: test/a11y [-d] [<path>...]
+#   -d    check the bundle of the dev profile
+#   path  a page of the app to check, such as /settings (default: /)
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" test/a11y "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+profile=release
+while getopts d opt; do
+  case $opt in
+  d) profile=debug ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+for path in "$@"; do
+  [[ $path == /* ]] || usage
+done
+# CHROME names the browser, else the first of these on PATH.
+chromium=${CHROME:-}
+for name in chromium chromium-browser google-chrome-stable google-chrome; do
+  [[ -z $chromium ]] || break
+  chromium=$(command -v "$name" || true)
+done
+[[ -n $chromium ]] || fail "finds no Chromium (hint: install chromium, or set CHROME to the browser)"
+axe=$(find "$(mise where npm:axe-core)" -path '*/axe-core/axe.min.js' -print -quit)
+[[ -n $axe ]] || fail "finds no axe.min.js (hint: mise install)"
+if [[ $profile == release ]]; then
+  mise run --quiet build:dioxus
+else
+  scripts/build/dioxus dx build --platform web
+fi
+exec scripts/test/a11y.mjs "$chromium" "$axe" web "$profile" "${@:-/}"

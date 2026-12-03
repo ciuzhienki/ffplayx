@@ -1,0 +1,4 @@
+# End-to-end CDP smoke test driving one browser session sequentially.
+scripts/smoke.mjs cohesive
+# The desktop canvas renderer: one animation loop whose WebGL, 2D, and statistics state its closures share.
+assets/js/desktop-canvas.js cohesive

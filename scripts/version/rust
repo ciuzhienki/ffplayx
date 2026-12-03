@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the version of the Rust package, the first literal version of [package] or [workspace.package] in Cargo.toml, or sets it and the lock file to the given one.
+#
+# usage: rust [<version>]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" version/rust "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+# A member that inherits the version says version.workspace = true, which does not match.
+current() {
+  awk '/^\[/ { table = $0; sub(/[[:space:]]*(#.*)?$/, "", table) } (table == "[package]" || table == "[workspace.package]") && /^version *= *"/ {
+    sub(/^version *= *"/, ""); sub(/".*/, ""); print; exit }' Cargo.toml
+}
+
+(($# <= 1)) || usage
+[[ -f Cargo.toml ]] || fail "Cargo.toml is missing"
+[[ -n $(current) ]] || fail "Cargo.toml has no version in [package] or [workspace.package]"
+if ((! $#)); then
+  current
+  exit
+fi
+trap 'rm -f Cargo.toml.tmp' EXIT
+awk -v version="$1" '/^\[/ { table = $0; sub(/[[:space:]]*(#.*)?$/, "", table) }
+  !done && (table == "[package]" || table == "[workspace.package]") && /^version *= *"/ {
+    sub(/"[^"]*"/, "\"" version "\""); done = 1 }
+  { print }' Cargo.toml >Cargo.toml.tmp
+mv Cargo.toml.tmp Cargo.toml
+trap - EXIT
+[[ $(current) == "$1" ]] || fail "Cargo.toml still has version $(current)"
+# Rewrites the versions of the workspace's own packages in Cargo.lock, and nothing else; a project without one, such as a library that does not commit it, gets none.
+[[ ! -f Cargo.lock ]] || cargo update --workspace --offline --quiet

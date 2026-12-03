@@ -1,0 +1,12 @@
+# TEMPLATE MANAGED
+[tools]
+# `npm`, which installs the packages below.
+node = "lts"
+# The WCAG checks for a browser test to run in the page: its axe.min.js lies under
+# `mise where npm:axe-core`.
+"npm:axe-core" = "latest"
+# The rules of docs/style/web.md that Biome cannot check, in .config/stylelint/.
+"npm:stylelint" = "latest"
+
+[tasks."lint:stylelint"]
+run = "scripts/ls-files '*.css' | xargs -0 -r stylelint --allow-empty-input"

@@ -1,0 +1,6 @@
+# TEMPLATE MANAGED
+engine: tree-sitter
+scopes:
+  - expr: (comment)+ @comment
+    # As Markdown, so that a code span such as `ffmpeg` is skipped, as in a document and in the comments of code that `.vale.ini` reads as Markdown.
+    type: md

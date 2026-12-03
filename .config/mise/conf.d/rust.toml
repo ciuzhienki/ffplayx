@@ -1,0 +1,34 @@
+# TEMPLATE MANAGED
+# Rust comes from the system, with `rustup`; mise manages only the other tools.
+[tools]
+"aqua:taiki-e/cargo-llvm-cov" = "latest"
+cargo-insta = "latest"
+cargo-nextest = "latest"
+
+[tasks."fmt:rust"]
+run = "scripts/fmt/rust"
+
+[tasks."check:rust"]
+run = [
+  "cargo clippy --workspace --all-targets -- --deny warnings",
+  "cargo clippy --workspace --all-targets --target wasm32-unknown-unknown -- --deny warnings",
+]
+
+[tasks."test:rust"]
+# The tests run instrumented, so that coverage:rust reports on this run rather than running them again; the build goes to target/llvm-cov-target/. `cargo nextest` runs no documentation tests, so a library adds `cargo test --doc` to its tasks.
+run = [
+  "cargo llvm-cov clean --workspace",
+  "cargo llvm-cov nextest --workspace --no-report --no-tests=warn",
+]
+
+[vars]
+# The least line coverage of the Rust tests, in percent, below which coverage:rust fails; a [vars] table in mise.toml sets it for the project, and raises it as tests are added, so that coverage never falls back.
+coverage_floor = 0
+
+[tasks."coverage:rust"]
+description = "Report the lines that the last test:rust ran, fail when they are less than vars.coverage_floor percent, and warn below 80%; cargo-llvm-cov offers to install `llvm-tools-preview` where it is missing"
+run = [
+  "cargo llvm-cov report || { scripts/log E coverage:rust 'no coverage to report (hint: mise run test first)'; exit 1; }",
+  "cargo llvm-cov report --fail-under-lines {{ vars.coverage_floor }} >/dev/null || { scripts/log E coverage:rust 'line coverage is below the floor of {{ vars.coverage_floor }}% (hint: add tests, or find what lost its tests)'; exit 1; }",
+  "cargo llvm-cov report --fail-under-lines 80 >/dev/null || scripts/log W coverage:rust 'line coverage is below 80% (hint: add tests, and raise vars.coverage_floor in mise.toml to the TOTAL above)'",
+]

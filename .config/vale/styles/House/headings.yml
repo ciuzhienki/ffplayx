@@ -1,0 +1,22 @@
+# TEMPLATE MANAGED
+extends: capitalization
+message: "'%s' should use title case"
+scope: heading
+match: $title
+style: Chicago
+tests:
+  - name: fires
+    input: >
+      # Quick start
+    want: |
+      1:3:House.headings:'Quick start' should use title case
+
+  - name: clean
+    input: >
+      # Quick Start
+    want: ""
+
+  - name: clean-infinitive
+    input: >
+      # Ways to Contribute
+    want: ""

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the given files with Vale, after it installs the words of the project, .config/vale/accept.txt and a reject.txt beside it, as the vocabulary that `Vocab` of .vale.ini names, in the styles folder that `mise run init` filled, and fails where a grammar is missing there. Every project on the machine shares that folder, and `vale sync` needs the network, so the words go in on every run, under the name of the project: an added word counts at once, and no other project replaces it.
+#
+# usage: lint/vale <file>...
+set -euo pipefail
+
+SCRIPTS=$(cd "$(dirname "$0")/.." && pwd)
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($#)) || usage
+vocab=$(sed -nE 's/^Vocab[[:space:]]*=[[:space:]]*([^,[:space:]]+).*/\1/p' .vale.ini | head -n 1)
+if [[ -n $vocab ]]; then
+  dir=$("$SCRIPTS/vale-styles")/config/vocabularies/$vocab
+  mkdir -p "$dir"
+  for list in accept reject; do
+    if [[ -f .config/vale/$list.txt ]]; then
+      cp .config/vale/$list.txt "$dir/$list.txt"
+    else
+      rm -f "$dir/$list.txt"
+    fi
+  done
+fi
+# Without a grammar, as before `mise run init`, Vale reads comments by their delimiters and only warns, with W101, so the lint would pass while it checks less.
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+status=0
+vale --config .vale.ini "$@" 2>"$err" || status=$?
+cat "$err" >&2
+if grep -q '^W101 ' "$err"; then
+  "$SCRIPTS/log" E lint/vale "a grammar of .vale.ini is missing (hint: mise run init)"
+  exit 1
+fi
+exit "$status"

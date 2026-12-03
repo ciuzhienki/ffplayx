@@ -1,0 +1,5 @@
+# region TEMPLATE MANAGED
+# A project adds keys to a table below its region, and further tables anywhere outside the regions.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 3 }
+# endregion

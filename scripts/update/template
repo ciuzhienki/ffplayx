@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Merges the latest version of the template with copier update, which takes the options given, then brings back each file that the update deleted though the project owns it: one without the mark of a managed file. Copier deletes a file that the template no longer has, even one that the project changed. Its --exclude keeps such a file too, but also keeps the template from creating an owned file that a later version adds.
+#
+# usage: update/template [<option of copier update>...]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" update/template "$2"; }
+cd "$ROOT"
+
+# The mark that check/template finds a managed file by.
+MARK='^(#|//|<!--) TEMPLATE MANAGED( -->)?$'
+
+copier update --trust --skip-answered "$@"
+while IFS= read -r -d '' file; do
+  grep -Eq "$MARK" < <(git show "HEAD:$file" | head -n 3) && continue
+  git restore --source=HEAD --staged --worktree -- "$file"
+  log W "keeps $file, which the template no longer has, since the project owns it (hint: git rm it if the project no longer needs it)"
+done < <(git diff --name-only --diff-filter=D -z HEAD)

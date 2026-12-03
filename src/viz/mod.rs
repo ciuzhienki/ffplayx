@@ -1,0 +1,98 @@
+//! Audio visualizers that render into an RGBA frame buffer.
+//!
+//! This crate has no browser or UI dependency, so the standalone player and a future
+//! content script can share it.
+
+mod bars;
+mod catch_up;
+mod frame;
+mod rdft;
+mod spectrum;
+
+pub use bars::Bars;
+pub use catch_up::CatchUp;
+pub use frame::{Frame, Rect, brightness_to_alpha};
+pub use rdft::Rdft;
+pub use spectrum::Scale;
+
+/// FFplay draws from 16-bit samples, so float samples are scaled to that range first.
+const SAMPLE_SCALE: f32 = 32768.0;
+
+/// Compact vertical bar geometry for lightweight vector rendering on desktop canvases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarSlice {
+    pub x: u16,
+    pub width: u16,
+    pub left_height: u16,
+    pub right_height: u16,
+    /// Bottom-up row of the 2-pixel peak marker, or `0` when absent.
+    pub cap_row: u16,
+    pub cap_rgb: [u8; 3],
+}
+
+/// Most recent audio samples of each channel, oldest first, in the range [-1, 1].
+#[derive(Clone, Copy, Debug)]
+pub struct Samples<'a> {
+    pub left: &'a [f32],
+    pub right: &'a [f32],
+    /// Samples per second of both channels.
+    pub sample_rate: f32,
+}
+
+/// A visualization mode that draws audio into a [`Frame`].
+/// What the visuals draw, as the statistics panel shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DrawStats {
+    /// The sample rate of the audio the visuals read.
+    pub sample_rate: f32,
+    /// Each layer, bottom first.
+    pub layers: Vec<LayerStats>,
+    /// How long the latest drawing of every layer took, in milliseconds.
+    pub draw_ms: f64,
+}
+
+/// A layer of the visuals, as the statistics panel shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerStats {
+    pub key: String,
+    pub width: u32,
+    pub height: u32,
+    /// How many of the newest samples each picture reads, as the analysis window.
+    pub window: usize,
+}
+
+pub trait Visualizer {
+    /// Returns how many recent samples per channel `draw` wants for a frame of `width` by
+    /// `height` pixels at `sample_rate`.
+    fn window_len(&self, width: u32, height: u32, sample_rate: f32) -> usize;
+
+    /// Draws the latest audio into `frame`, `elapsed` seconds after the previous call.
+    ///
+    /// The caller passes zero `elapsed` while playback is paused, and marks every changed
+    /// region with [`Frame::mark`].
+    fn draw(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame);
+
+    /// Updates the screen reference height used to size the spectrum analysis, if supported.
+    fn set_reference_height(&mut self, _height: Option<u32>) {}
+
+    /// Updates the sample rate the spectrum is drawn for, if supported; `None` uses the rate
+    /// of the samples.
+    fn set_reference_rate(&mut self, _rate: Option<f32>) {}
+
+    /// Advances a bar visualizer without writing an RGBA [`Frame`] and fills `out` with the
+    /// current lit bars. Returns `Some(true)` if the bars changed, `Some(false)` if unchanged,
+    /// or `None` for pixel-based visualizers.
+    fn draw_bars(
+        &mut self,
+        _width: u32,
+        _height: u32,
+        _samples: Samples<'_>,
+        _elapsed: f64,
+        _out: &mut Vec<BarSlice>,
+    ) -> Option<bool> {
+        None
+    }
+
+    /// Drops state tied to the previous frame content, for example after a resize.
+    fn reset(&mut self);
+}

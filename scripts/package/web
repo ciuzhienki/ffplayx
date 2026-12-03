@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Packs the release bundle of the web app, which build:dioxus writes, as dist/ffplayx-<version>-web.tar.gz, to serve at the root of a site, from which the page loads its code, with any static web server; the files sit under ffplayx-<version>-web/.
+#
+# usage: package/web
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" package/web "$2"; }
+cd "$ROOT"
+
+(($# == 0)) || {
+  log E "takes no arguments (usage: package/web)"
+  exit 1
+}
+bundle=target/dx/ffplayx/release/web/public
+[[ -f $bundle/index.html ]] || {
+  log E "no release bundle in $bundle (hint: mise run build:dioxus)"
+  exit 1
+}
+version=$(scripts/version/rust)
+name=ffplayx-$version-web
+mkdir -p dist
+tar -C "$bundle" --sort=name --owner=0 --group=0 --numeric-owner --exclude='./.*' \
+  --transform "s|^\.|$name|" -czf "dist/$name.tar.gz" .
+log I "packed dist/$name.tar.gz"

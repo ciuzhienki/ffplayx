@@ -1,0 +1,41 @@
+# TEMPLATE MANAGED
+[tools]
+# Builds only the minor version of the `dioxus` crate that it is made for, which check:dioxus checks; pin it in mise.toml once the crate stays behind.
+"cargo:dioxus-cli" = "latest"
+# Takes the prebuilt `dx` of a release, which mise installs first, rather than building it for a quarter of an hour.
+cargo-binstall = "latest"
+
+# Development
+[tasks."serve:dioxus"]
+description = "Serve the app with hot reload"
+run = "dx serve --platform web"
+
+[tasks."build:dioxus"]
+description = "Build the release bundle in target/dx/"
+# `scripts/build/dioxus` builds anew once .browserslistrc changes.
+# `dx` keeps DWARF debug info in a release WebAssembly build unless told not to, which doubles its size.
+run = "scripts/build/dioxus dx build --platform web --release --debug-symbols false"
+
+[tasks."check:dioxus"]
+description = "Check that the Dioxus CLI has the minor version of the dioxus crate"
+run = "scripts/check/dioxus"
+
+# Test
+[vars]
+# The pages that test:a11y checks, as paths of the app, separated by spaces; a [vars] table in mise.toml replaces them, and paths after -- add to them.
+a11y_pages = "/"
+
+[tasks."test:a11y"]
+description = "Check the pages of vars.a11y_pages in the release bundle against WCAG 2.2 AA, in headless Chromium, which CHROME may name"
+run = "scripts/test/a11y {{ vars.a11y_pages }}"
+
+# The test group leaves this out, as it does each task of three parts.
+[tasks."test:a11y:dev"]
+description = "Run test:a11y on the bundle of the dev profile, which builds faster after a change and shows the same unless a setting of the release profile changes the page"
+run = "scripts/test/a11y -d {{ vars.a11y_pages }}"
+
+# Deploy
+# A task of this name in `mise.toml` replaces this one, to pass the server or other options, which `scripts/deploy/dioxus` lists. The bundle is relative to `target/dx/<app>/`, which `scripts/deploy/dioxus` finds from `Cargo.toml`.
+[tasks."deploy:dioxus"]
+description = "Build and ship the bundle, target/dx/<app>/release/web/public, to the server: mise run deploy:dioxus -- [-n] [-b] [-t <target>] [-a <source>]... [-k <count>] [-r <command>] <host> [<path>]"
+run = "scripts/deploy/dioxus -s release/web/public"

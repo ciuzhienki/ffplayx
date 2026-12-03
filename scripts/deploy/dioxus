@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Builds the release bundle of the Dioxus app with mise run build:dioxus, for the architecture of the server when the app has one, then ships it with scripts/deploy/ssh.
+#
+# usage: deploy/dioxus -s <bundle> [-n] [-b] [-t <target>] [-a <source>]... [-k <count>] [-r <command>] <host> [<path>]
+#   -s  the bundle, relative to the directory that dx builds the app in, <target>/dx/<app>/, which deploy:dioxus passes
+#   -n  ship the existing bundle without building it again
+#   -b  roll back, as scripts/deploy/ssh does, with no build
+#   -t  the target triple of the server of a fullstack app (default: the Linux triple of what scripts/host-arch asks the server for)
+#   -a  ship this file or directory beside the bundle, as -s of scripts/deploy/ssh does; repeatable
+#   -k, -r, host, path  as scripts/deploy/ssh takes them
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" deploy/dioxus "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+bundle='' build=1 rollback=0 target='' options=()
+while getopts s:nbt:a:k:r: option; do
+  case $option in
+  s) bundle=${OPTARG#/} ;;
+  n) build=0 ;;
+  t) target=$OPTARG ;;
+  b) rollback=1 options+=(-b) ;;
+  a) options+=(-s "$OPTARG") ;;
+  k) options+=(-k "$OPTARG") ;;
+  r) options+=(-r "$OPTARG") ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($# >= 1 && $# <= 2)) || usage
+if ((rollback)); then
+  exec scripts/deploy/ssh "${options[@]}" "$@"
+fi
+# The build removes the bundle first, so it must stay inside the directory of dx.
+[[ -n $bundle && /$bundle/ != */../* ]] || usage
+for tool in cargo jq; do
+  command -v "$tool" >/dev/null || fail "$tool not found (hint: mise install)"
+done
+# dx names its directory after the bin target that it builds, not after the project: default-run, else the one bin target, else the package; and it puts the directory in the target directory of Cargo, which CARGO_TARGET_DIR or a workspace moves. This follows dioxus-cli 0.7 and 0.8.
+app=$(cargo metadata --no-deps --offline --quiet --format-version 1 | jq -er --arg manifest "$(pwd -P)/Cargo.toml" '
+  .target_directory as $target
+  | .packages[] | select(.manifest_path == $manifest)
+  | [.targets[] | select(.kind | any(. == "bin")) | .name] as $bins
+  | $target + "/dx/" + (.default_run // (if ($bins | length) == 1 then $bins[0] else .name end))') ||
+  fail "cannot find the package of Cargo.toml (hint: in a workspace, override deploy:dioxus in mise.toml)"
+bundle=$app/$bundle
+
+# Only a fullstack app has a server, which scripts/rust-cross builds for the architecture of the host; a web app is the same on every server.
+if [[ -z $target && -x scripts/rust-cross ]]; then
+  target=$(scripts/host-arch "$1")-unknown-linux-gnu
+fi
+if ((build)); then
+  log I "build${target:+ for $target}"
+  # The build tool leaves files of earlier builds behind, which would be shipped too.
+  rm -rf "$bundle"
+  if [[ -n $target ]]; then
+    # Given arguments of its own, the server takes the renderer of --web, and with it the web feature, whose server sends no hydration data, so that no page comes alive: name its renderer, which brings the server feature alone.
+    mise run build:dioxus -- @server --renderer server --target "$target"
+  else
+    mise run build:dioxus
+  fi
+fi
+[[ -d $bundle ]] || fail "no bundle at $bundle (hint: drop -n to build it)"
+
+# A fullstack bundle holds the server binary; refuse one built for another architecture, such as a stale bundle with -n.
+if [[ -f $bundle/server && -n $target ]]; then
+  case ${target%%-*} in
+  x86_64) signature="x86-64" ;;
+  aarch64) signature="aarch64" ;;
+  riscv64*) signature="RISC-V" ;;
+  armv7*) signature="ARM," ;;
+  *) signature="" ;;
+  esac
+  info=$(file -b "$bundle/server")
+  [[ -z $signature || $info == *"$signature"* ]] ||
+    fail "bundle is not built for $target (hint: drop -n to build it)"
+fi
+exec scripts/deploy/ssh "${options[@]}" -s "$bundle" "$@"

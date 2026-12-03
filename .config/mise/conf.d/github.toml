@@ -1,0 +1,6 @@
+# TEMPLATE MANAGED
+[tools]
+jactionlint = "latest"
+
+[tasks."lint:actions"]
+run = "scripts/ls-files ':(glob).github/workflows/*.y*ml' ':(glob).github/dependabot.y*ml' ':(glob)**/action.y*ml' | xargs -0 -r jactionlint --config-file .config/jactionlint.yaml"

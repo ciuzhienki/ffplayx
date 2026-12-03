@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the names of the standalone test files, <name>[.<type>].test.<ext>: <name> is in kebab-case, and <type> is a test level or a kind of test from the ISTQB glossary (https://glossary.istqb.org). A file without a type holds unit tests.
+#
+# usage: lint/test-names [-t <type>]... [<pathspec>...]
+#   -t        one more type of the project, such as e2e, which a task of mise.toml passes
+#   pathspec  limits the files, like git ls-files (default: every file)
+set -euo pipefail
+
+# The scripts directory, which it runs from the directory that the task runs in.
+SCRIPTS=$(cd "$(dirname "$0")/.." && pwd)
+log() { "$SCRIPTS/log" "$1" lint/test-names "$2"; }
+# The levels above unit, then the kinds that run apart from the others.
+TYPES=(integration system acceptance smoke performance fuzz)
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+while getopts t: option; do
+  case $option in
+  t) TYPES+=("$OPTARG") ;;
+  *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+status=0
+while IFS= read -r -d '' path; do
+  file=${path##*/}
+  stem=${file%%.test.*}
+  name=${stem%%.*}
+  type=
+  [[ $stem != *.* ]] || type=${stem#*.}
+  if [[ ! $name =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+    log E "$path: '$name' should be in lowercase kebab-case"
+    status=1
+  elif [[ $type == unit ]]; then
+    log E "$path: unit is the default (hint: drop .unit from the name)"
+    status=1
+  elif [[ -n $type ]] && ! grep -qxF -- "$type" < <(printf '%s\n' "${TYPES[@]}"); then
+    log E "$path: '$type' is not a test type (hint: one of ${TYPES[*]}, or none for unit tests)"
+    status=1
+  fi
+done < <("$SCRIPTS/ls-files" ':(glob)**/*.test.*' "$@")
+exit "$status"

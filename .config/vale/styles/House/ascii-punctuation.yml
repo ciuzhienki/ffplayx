@@ -1,0 +1,46 @@
+# TEMPLATE MANAGED
+extends: substitution
+message: "Use '%s' instead of '%s'"
+nonword: true
+action:
+  name: replace
+# Plain-text source uses straight quotes and ASCII punctuation, which `pandoc` turns into typographic punctuation. Chinese quotations use 「」 and 『』 instead of curly quotes. A dash or an ellipsis next to a Chinese character belongs to Chinese typography, so it is left alone.
+swap:
+  '“(?!\p{Han})': '"'
+  '(?<!\p{Han})”': '"'
+  '“(?=\p{Han})': "「"
+  '(?<=\p{Han})”': "」"
+  '‘(?!\p{Han})': "'"
+  '(?<!\p{Han})’': "'"
+  '‘(?=\p{Han})': "『"
+  '(?<=\p{Han})’': "』"
+  "–": "--"
+  '(?<![\p{Han}—])—(?![\p{Han}—])': "---"
+  '(?<![\p{Han}…])…(?![\p{Han}…])': "..."
+tests:
+  - name: fires
+    input: >
+      It’s an en–dash, an em—dash, an ellipsis…
+    want: |
+      1:3:House.ascii-punctuation:Use ''' instead of '’'
+      1:11:House.ascii-punctuation:Use '--' instead of '–'
+      1:23:House.ascii-punctuation:Use '---' instead of '—'
+      1:41:House.ascii-punctuation:Use '...' instead of '…'
+
+  - name: curly quotes
+    input: >
+      She said “yes”, and 他说“你好”还有‘单引号’。
+    want: |
+      1:10:House.ascii-punctuation:Use '"' instead of '“'
+      1:14:House.ascii-punctuation:Use '"' instead of '”'
+      1:23:House.ascii-punctuation:Use '「' instead of '“'
+      1:26:House.ascii-punctuation:Use '」' instead of '”'
+      1:29:House.ascii-punctuation:Use '『' instead of '‘'
+      1:33:House.ascii-punctuation:Use '』' instead of '’'
+
+  - name: clean
+    input: |
+      It's an en--dash, an em---dash, an ellipsis..., and "quotes".
+
+      他说「你好」……然后——走了。还有『单引号』。
+    want: ""

@@ -1,0 +1,21 @@
+# TEMPLATE MANAGED
+extends: existence
+message: "'%s': start a complete sentence after a colon with a capital letter"
+nonword: true
+scope: list
+# A list item that ends with a period is a sentence; a phrase needs neither a period nor a capital. Abbreviations such as "etc." do not end a sentence.
+tokens:
+  - ': [a-z][^:]*(?<!etc)(?<!e\.g)(?<!i\.e)(?<!vs)\.$'
+tests:
+  - name: fires
+    input: |
+      - `x`: implement anything that needs the shell.
+    want: |
+      1:6:House.colon:': implement anything that needs the shell.': start a complete sentence after a colon with a capital letter
+
+  - name: clean
+    input: |
+      - `x`: Implement anything that needs the shell.
+      - `y`: a phrase without a period
+      - `z`: a phrase, with etc.
+    want: ""

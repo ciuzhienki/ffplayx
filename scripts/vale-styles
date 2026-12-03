@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the styles folder of Vale, which every project on the machine shares: the default one, or that of VALE_STYLES_PATH. With --sync, it fills that folder with the packages and grammars that .vale.ini names, rather than the StylesPath of the project, which holds only the rules of the template, and downloads them only when they differ from what config/synced.txt there records of the last download: a package by the file that its address leads to now, such as the archive of the release that `latest` names, uploaded again or not, and the grammars by the version of Vale, which brings them. Another clone or project then downloads nothing that the machine has, and still takes a new release once one comes out. A package without a web address, such as a folder, is downloaded every time. Without the network, it keeps what the folder holds.
+#
+# usage: vale-styles [--sync]
+#   --sync  download the packages and grammars of .vale.ini that the folder lacks
+set -euo pipefail
+
+SCRIPTS=$(cd "$(dirname "$0")" && pwd)
+log() { "$SCRIPTS/log" "$1" vale-styles "$2"; }
+# Prints the lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+case ${1:-} in
+"") sync=0 ;;
+--sync) sync=1 ;;
+*) usage ;;
+esac
+(($# <= 1)) || usage
+
+# `vale ls-config` would name it too, but it fails while the vocabulary that .vale.ini names is missing.
+styles=$(vale ls-dirs --output JSON | sed -nE 's/^[[:space:]]*"StylesPath": "(.*)",?$/\1/p')
+[[ -n $styles ]] || {
+  log E "vale ls-dirs names no StylesPath"
+  exit 1
+}
+# JSON doubles the backslashes of a Windows path, which Git Bash reads in its own form.
+styles=${styles//\\\\/\\}
+# The form that Vale reads, in the configuration of the download.
+native=$styles
+if command -v cygpath >/dev/null; then
+  styles=$(cygpath -u "$styles")
+fi
+if ((! sync)); then
+  printf '%s\n' "$styles"
+  exit 0
+fi
+
+# A line for each part of the folder: what it is, a tab, and the version that the folder needs of it.
+want=() always=0 offline=0
+grammars=$(sed -nE 's/^Grammars[[:space:]]*=[[:space:]]*//p' .vale.ini)
+[[ -z $grammars ]] || want+=("grammars $grammars"$'\t'"$(vale --version)")
+packages=()
+IFS=, read -ra packages < <(sed -nE 's/^Packages[[:space:]]*=[[:space:]]*//p' .vale.ini) || true
+for package in "${packages[@]}"; do
+  package=${package#"${package%%[![:space:]]*}"}
+  package=${package%"${package##*[![:space:]]}"}
+  [[ -n $package ]] || continue
+  if [[ $package != http*://* ]]; then
+    always=1
+  # The address that the redirects end at, without its query, names the file that a download gets: on GitHub, that of `latest` leads to the release, and that of a release to its archive by an ID that a new upload changes.
+  elif target=$(curl -fsIL -o /dev/null -w '%{url_effective}' "$package") && [[ -n $target ]]; then
+    want+=("$package"$'\t'"${target%%\?*}")
+  else
+    offline=1
+    want+=("$package"$'\t'unknown)
+  fi
+done
+
+record=$styles/config/synced.txt
+missing=$always
+for line in "${want[@]}"; do
+  if ! grep -qxF -- "$line" "$record" 2>/dev/null; then
+    # Without the network, a package that the folder holds stays as it is.
+    if [[ $line == *$'\t'unknown ]] && grep -qF -- "${line%$'\t'*}"$'\t' "$record" 2>/dev/null; then
+      continue
+    fi
+    missing=1
+  fi
+done
+if ((! missing)); then
+  if ((offline)); then
+    log W "cannot reach a package of .vale.ini, so $styles keeps what it holds (hint: check the network)"
+  else
+    log I "$styles holds the packages and grammars of .vale.ini"
+  fi
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# `vale sync` fills the StylesPath of the configuration that it reads, so it reads one of the shared folder, with the packages and grammars of .vale.ini, and without the configuration of the user. Vale leaves the grammars that it unpacks in the temporary folder.
+mkdir -p "$styles"
+{
+  printf 'StylesPath = %s\n' "$native"
+  grep -E '^(Packages|Grammars)[[:space:]]*=' .vale.ini || true
+} >"$tmp/sync.ini"
+TMPDIR=$tmp vale --no-global --config "$tmp/sync.ini" sync
+{
+  for line in "${want[@]}"; do
+    [[ $line == *$'\t'unknown ]] || printf '%s\n' "$line"
+  done
+  # The parts that this .vale.ini does not name, as those of another project, stay recorded.
+  if [[ -f $record ]]; then
+    for line in "${want[@]}"; do
+      printf '%s\t\n' "${line%$'\t'*}"
+    done | grep -vF -f - "$record" || true
+  fi
+} >"$tmp/synced.txt"
+mv "$tmp/synced.txt" "$record"
