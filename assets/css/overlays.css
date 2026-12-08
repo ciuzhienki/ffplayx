@@ -230,14 +230,16 @@
 	margin: 0 0 8px;
 }
 
+/* The key columns grow to fit two short keys side by side, such as Home and End, and no wider: a longer pair, such as Shift+PgUp and Shift+PgDn, wraps onto two lines rather than narrow every description. */
 .keys {
-	grid-template-columns: auto 1fr auto 1fr;
+	grid-template-columns: fit-content(7.5em) 1fr fit-content(7.5em) 1fr;
 	gap: 4px 10px;
 	align-items: baseline;
 }
 
 .keys dt {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 3px;
 	justify-content: flex-end;
 }
@@ -251,11 +253,12 @@ kbd {
 	background: rgb(255 255 255 / 0.06);
 	font: 12px / 1.5 var(--mono);
 	text-align: center;
+	white-space: nowrap;
 }
 
 .keys {
 	@media (max-width: 560px) {
-		grid-template-columns: auto 1fr;
+		grid-template-columns: fit-content(7.5em) 1fr;
 	}
 }
 
