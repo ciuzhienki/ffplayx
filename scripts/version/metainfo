@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Prints the version of the latest release in the AppStream metainfo that Git tracks, the files *.metainfo.xml, which software centers and Flathub show, or adds the given version as the latest release, dated today. It prints nothing in a project without one, which check/version then passes over, and "none" for one without a release. Each release is a line of its own, <release version="0.1.0" date="2026-12-08"/>, as this script writes it, first in <releases>, which it adds before </component> where it is missing.
+#
+# usage: metainfo [<version>]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$(cd "$(dirname "$0")/.." && pwd)/log
+log() { "$LOG" "$1" version/metainfo "$2"; }
+# This script, found before any cd, whose header usage prints.
+SELF=$(cd "$(dirname "$0")" && pwd)/${0##*/}
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$SELF" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+# The version of the first <release> in <releases>, the latest one.
+current() {
+  awk -F 'version="' '/<releases>/ { inside = 1 } /<\/releases>/ { inside = 0 }
+    inside && /<release / { split($2, value, "\""); print value[1]; exit }' "$1"
+}
+
+(($# <= 1)) || usage
+mapfile -t files < <(git ls-files '*.metainfo.xml')
+((${#files[@]})) || exit 0
+if ((! $#)); then
+  # One version, or each of those that the files differ in, and none for a file without a release, which check/version reports.
+  for metainfo in "${files[@]}"; do
+    version=$(current "$metainfo")
+    echo "${version:-none}"
+  done | sort -u | paste -sd ' '
+  exit
+fi
+trap 'rm -f "$file.tmp"' EXIT
+for file in "${files[@]}"; do
+  [[ $(current "$file") != "$1" ]] || continue
+  grep -q '<releases */>' "$file" && fail "$file has an empty <releases/> (hint: write <releases></releases>)"
+  # A child takes the indentation of its parent and two spaces more.
+  awk -v version="$1" -v date="$(date +%F)" '
+    function release(indent) { printf "%s<release version=\"%s\" date=\"%s\"/>\n", indent, version, date }
+    !done && /<releases>/ { print; match($0, /^ */); release(substr($0, 1, RLENGTH) "  "); done = 1; next }
+    !done && /<\/component>/ {
+      match($0, /^ */); indent = substr($0, 1, RLENGTH) "  "
+      print indent "<releases>"; release(indent "  "); print indent "</releases>"; done = 1 }
+    { print }' "$file" >"$file.tmp"
+  mv "$file.tmp" "$file"
+  [[ $(current "$file") == "$1" ]] || fail "$file still has version $(current "$file")"
+done

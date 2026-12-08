@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Runs every check on every file with `mise run ci`, then tags the next version, which `convco` computes from the conventional commits since the last v<version> tag: a fix raises the patch, a feature the minor, and a breaking change the major; before 1.0.0, as Cargo reads a version, a feature or a fix raises the patch and a breaking change the minor. Other types release nothing. Each scripts/version/<module> first sets its manifest to that version, and the change is committed as "chore: release v<version>". The first release only tags the initial commit, because main has no other commit before it, so the manifests there must already have the version, which check:version checks.
+# Runs every check on every file with `mise run ci`, then tags the next version, which `convco` computes from the conventional commits since the last v<version> tag: a fix raises the patch, a feature the minor, and a breaking change the major; before 1.0.0, as Cargo reads a version, a feature or a fix raises the patch and a breaking change the minor. Other types release nothing. Each scripts/version/<module> first sets its manifest to that version, and the change goes into the last commit, with its own message, while no branch of a remote has it yet, so that a fix and its release are one commit; once pushed, as a commit of its own, "chore: release v<version>". The first release only tags the initial commit, because main has no other commit before it, so the manifests there must already have the version, which check:version checks.
 #
 # A repository of packages, with an upstream.env, tags instead v<version>-<release> from UPSTREAM_REF and PACKAGE_RELEASE; it sets no manifest, so it commits nothing.
+#
+# The tag publishes, so it comes only after CI has passed on the commit that it marks: a release that sets the manifests commits them and stops, and check:version allows the version, the next one that the commits since the last tag call for, until the tag. Run this again once CI passes on it: the manifests then have the version, so it commits nothing and tags. With `gh`, it asks GitHub whether CI passed on the commit, and refuses to tag one that it has not; without, it warns. If CI fails, commit the fix, push it, and run this again, which tags the fix with the same version. No tag waits on this machine, where a push that takes the tags along, such as the Sync of VS Code, would publish it.
 #
 # usage: release
 set -euo pipefail
@@ -56,8 +58,36 @@ if ((released)); then
     "$module" "$version"
   done
   git add -u
-  git diff --cached --quiet || git commit -qm "chore: release $tag"
+  if ! git diff --cached --quiet; then
+    # A commit that a remote has would come back on the next pull, so only one of this machine alone takes the version.
+    if [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]]; then
+      git commit -q --amend --no-edit
+    else
+      git commit -qm "chore: release $tag"
+    fi
+    trap - EXIT
+    log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: git push, then once CI passes on $(git rev-parse --short HEAD), mise run release again, which tags it)"
+    exit 0
+  fi
   trap - EXIT
 fi
+# What CI made of the commit on GitHub, in the runs of ci.yml for a push to a branch; a run for a tag already publishes.
+commit=$(git rev-parse --short HEAD)
+if [[ -f .github/workflows/ci.yml ]] && command -v gh >/dev/null &&
+  state=$(gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --json event,headBranch,status,conclusion --jq '
+    [.[] | select(.event == "push" and (.headBranch | startswith("v") | not))]
+    | if length == 0 then "none"
+      elif any(.status != "completed") then "running"
+      elif all(.conclusion == "success") then "success"
+      else "failure" end' 2>/dev/null); then
+  case $state in
+  success) ;;
+  none) fail "CI has not run on $commit (hint: git push, then release again once CI passes)" ;;
+  running) fail "CI still runs on $commit (hint: release again once it passes)" ;;
+  *) fail "CI fails on $commit (hint: fix it, push, and release again)" ;;
+  esac
+else
+  log W "cannot ask GitHub whether CI passed on $commit (hint: make sure that it did before you push the tag)"
+fi
 git tag -a "$tag" -m "$tag"
-log I "$tag: completed ($("$DIR/log" elapsed "$start" $$)) (hint: git push --follow-tags)"
+log I "$tag: completed ($("$DIR/log" elapsed "$start" $$)) (hint: git push origin $tag)"

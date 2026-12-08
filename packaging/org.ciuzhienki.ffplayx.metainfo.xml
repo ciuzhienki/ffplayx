@@ -16,7 +16,16 @@
       or embedded subtitles.
     </p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://ffplayx.ciuzhienki.org/media/screenshot.png</image>
+      <caption>The spectrogram while music plays</caption>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">org.ciuzhienki.ffplayx.desktop</launchable>
   <url type="homepage">https://ffplayx.ciuzhienki.org</url>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-08"/>
+  </releases>
 </component>

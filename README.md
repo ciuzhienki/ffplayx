@@ -19,7 +19,7 @@ FFplayx rests on three ideas:
 
 <!-- Optional. Major platform constraints. -->
 
-The web app runs in any current desktop or mobile browser and keeps every file on your device. The desktop app is packaged for Linux (RPM and Flatpak) and Windows (MSI) in [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
+The web app runs in any current desktop or mobile browser and keeps every file on your device. The desktop app runs on Linux and Windows, in the packages of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
 
 ## Table of Contents
 
@@ -58,14 +58,6 @@ The spectrogram plots low frequencies at the bottom, coloring the left channel r
 
 <!-- Optional. What readers install by hand first. -->
 
-On Windows, the desktop app uses a shared build of FFmpeg installed separately with Scoop or WinGet:
-
-```powershell
-scoop install ffmpeg-shared
-# or
-winget install BtbN.FFmpeg.LGPL.Shared.9.0
-```
-
 <!-- The commands that lead to one visible result, with what confirms that they worked. Outline any security considerations, if applicable. -->
 
 ### Web App
@@ -76,17 +68,7 @@ To self-host, serve `ffplayx-<version>-web.tar.gz` from a [release](https://gith
 
 ### Desktop App
 
-Download the Fedora RPM, Flatpak, or Windows MSI from [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging):
-
-```sh
-# Fedora
-sudo dnf install ./ffplayx-<version>.x86_64.rpm
-
-# Other Linux distributions
-flatpak install --user ffplayx-<version>-x86_64.flatpak
-```
-
-On Windows, run the MSI installer (`msiexec /i ffplayx-<version>-x64.msi`), which adds `ffplayx` to the Start menu and `PATH`.
+Install a package of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging) as [its README](https://github.com/ciuzhienki/ffplayx-packaging#install) describes.
 
 ## Usage
 

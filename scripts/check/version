@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Checks that every manifest of scripts/version/ has the version of the last v<version> tag, or 0.1.0, the first version, before any tag, so that only scripts/release changes it.
+# Checks that every manifest of scripts/version/ has the version of the last v<version> tag, or 0.1.0, the first version, before any tag, so that only scripts/release changes it. A release whose tag waits until CI passes on its commit sets the version instead: that of a commit "chore: release v<version>" since the tag, or else the next version that `convco` computes from the commits since the tag, which scripts/release puts in the last of them.
 #
 # usage: check/version
 set -euo pipefail
@@ -21,6 +21,17 @@ fi
 if last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null); then
   expected=${last#v}
   hint="mise run release sets it"
+  # The newest release commit after the tag, pushed before its own tag.
+  # awk reads all of the log, so that git log never writes into a closed pipe.
+  pending=$(git log --format=%s "$last..HEAD" | awk '/^chore: release v[0-9][0-9.]*$/ && !found { sub(/^chore: release v/, ""); print; found = 1 }')
+  if [[ -n $pending ]]; then
+    expected=$pending
+  elif [[ -n $(git rev-list -n 1 "$last..HEAD") ]]; then
+    next=$(convco version --bump) || {
+      log E "convco cannot compute the next version"
+      exit 1
+    }
+  fi
 else
   # The first release only tags the initial commit, so its manifests already have the version.
   hint="set it, then git commit --amend"
@@ -29,9 +40,14 @@ else
     exit 1
   }
 fi
+# The manifests all have the version of the tag, or all the next one, but not some of each: the first that has a manifest picks which.
+# A module without a manifest in this project, such as metainfo, prints nothing.
 status=0
 for module in "${modules[@]}"; do
   current=$("$module")
+  [[ -n $current ]] || continue
+  [[ -z ${next:-} || $current != "$next" ]] || expected=$next
+  next=
   if [[ $current != "$expected" ]]; then
     log E "${module#scripts/version/} is at $current, not $expected (hint: $hint)"
     status=1
