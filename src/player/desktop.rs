@@ -5,7 +5,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use ffplayx::engine::{Engine, Failure, NETWORK_TIMEOUT_S, Warning};
 
-use super::local::{is_media_type, is_playlist, read_text};
+use super::local::{is_media, is_playlist, read_text};
 use super::open::Import;
 use super::remote::fetch_subtitle;
 use super::{Media, Pick, Player, format_time};
@@ -367,7 +367,7 @@ impl Player {
                     continue;
                 }
                 // As in the window, a file that is none of these is skipped and said to be.
-                if crate::playlist::has_media_extension(&p.path) || is_media_type(&p.file) {
+                if is_media(p) {
                     let loc = p.file.to_string_lossy().into_owned();
                     items.push(Item {
                         location: loc,

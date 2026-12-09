@@ -72,6 +72,9 @@ ffmpeg -nostdin -hide_banner -loglevel error \
 # A file that is not media, and one that the test deletes after adding it.
 printf 'not audio\n' >"$WORK/broken.wav"
 cp "$WORK/tone-1.wav" "$WORK/gone.wav"
+# Media of types that the desktop app plays and Chromium does not, which the web app skips and says so.
+cp "$WORK/tone-1.wav" "$WORK/tone.wma"
+cp "$WORK/tone-1.wav" "$WORK/clip.avi"
 
 python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PUBLIC" >/dev/null 2>&1 &
 # The checks read English text, so the browser asks for English whatever the system's language; the test switches to Chinese once to check the translations.

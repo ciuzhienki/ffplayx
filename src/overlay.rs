@@ -23,7 +23,10 @@ use crate::player::{Pick, Side};
 use crate::widgets::keep_focus;
 
 #[cfg(feature = "web")]
-pub const ACCEPT_ALL: &str = "audio/*,video/*,.mka,.mkv,.opus,.flac,.srt,.vtt,.m3u,.m3u8,.pls";
+pub fn accept_all() -> String {
+    use crate::media_types::{Kind, accept};
+    accept(&[Kind::Audio, Kind::Video, Kind::Playlist, Kind::Subtitle])
+}
 
 /// Symmetrical buttons on the left and right that lock the screen, so touches neither pause nor reach the panels, and unlock it; they are the only controls that show while locked.
 #[cfg(feature = "web")]

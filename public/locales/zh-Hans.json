@@ -126,6 +126,7 @@
 	"files added: {count}": "已添加文件：{count}",
 	"files added: {count}; already in the playlist: {repeated}": "已添加文件：{count}；已在播放列表中：{repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "已跳过文件：{count}；它们不是媒体、字幕或播放列表，或无法读取",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "已跳过文件：{count}；此浏览器无法播放 {types}，桌面版可以播放",
 	"playlists skipped: {count}; only the first one opens": "已跳过播放列表：{count}；只打开第一个",
 	"format": "格式",
 	"full screen: {reason}": "全屏：{reason}",

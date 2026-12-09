@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Writes from packaging/media-types.tsv what else names the types of file that FFplayx opens: MimeType of packaging/ffplayx.desktop, every MIME type of every line, so that the system offers the desktop app for them; and file_handlers of public/manifest.webmanifest, the extensions of the lines that the web app always opens, under audio/* and video/* for media and under the first MIME type for playlists and subtitles, so that an installed web app is offered for them. With --check, it fails where either differs instead.
+#
+# usage: media-types [--check]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" media-types "$2"; }
+cd "$ROOT"
+
+check=0
+case ${1:-} in
+--check) check=1 ;;
+'') ;;
+*)
+  log E "usage: media-types [--check]"
+  exit 1
+  ;;
+esac
+
+TABLE=packaging/media-types.tsv
+DESKTOP=packaging/ffplayx.desktop
+MANIFEST=public/manifest.webmanifest
+
+mime=$(awk -F'\t' '!/^#/ && NF == 4 { n = split($4, m, ","); for (i = 1; i <= n; i++) if (!seen[m[i]]++) printf "%s;", m[i] }' "$TABLE")
+accept=$(awk -F'\t' '!/^#/ && NF == 4 && $3 == "yes" {
+    key = ($2 == "audio" || $2 == "video") ? $2 "/*" : substr($4, 1, index($4 ",", ",") - 1)
+    printf "%s\t.%s\n", key, $1
+  }' "$TABLE" | jq -R -s 'split("\n") | map(select(length > 0) | split("\t")) | reduce .[] as [$k, $e] ({}; .[$k] += [$e])')
+
+status=0
+# Writes <content> into <file>, or with --check says that <file> differs.
+sync_text() {
+  [[ $2 == "$(cat "$1")" ]] && return
+  if ((check)); then
+    log E "$1 does not name the types of $TABLE (hint: mise run fmt:media-types)"
+    status=1
+  else
+    printf '%s\n' "$2" >"$1"
+    log I "wrote the types of $TABLE into $1"
+  fi
+}
+sync_text "$DESKTOP" "$(awk -v mime="$mime" '/^MimeType=/ { print "MimeType=" mime; next } { print }' "$DESKTOP")"
+# The manifest as JSON, which biome formats once written.
+if [[ $(jq -S --argjson accept "$accept" '.file_handlers[0].accept = $accept' "$MANIFEST") != "$(jq -S . "$MANIFEST")" ]]; then
+  if ((check)); then
+    log E "$MANIFEST does not name the types of $TABLE (hint: mise run fmt:media-types)"
+    status=1
+  else
+    jq -c --argjson accept "$accept" '.file_handlers[0].accept = $accept' "$MANIFEST" >"$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    biome format --write "$MANIFEST" >/dev/null
+    log I "wrote the types of $TABLE into $MANIFEST"
+  fi
+fi
+exit "$status"

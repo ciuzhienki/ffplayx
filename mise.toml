@@ -30,6 +30,17 @@ run = "scripts/setup/fedora"
 description = "Install the Rust toolchain with its components and the WebAssembly target"
 run = "scripts/setup/rust"
 
+# Format
+# Not of the staged files alone, which the files it writes depend on; lint:media-types fails for them instead.
+[tasks."fmt:media-types"]
+description = "Write the types of packaging/media-types.tsv into the desktop file and the web manifest"
+run = "[[ ${LS_FILES:-} == staged ]] || scripts/media-types"
+
+# Lint
+[tasks."lint:media-types"]
+description = "Check that the desktop file and the web manifest name the types of packaging/media-types.tsv"
+run = "scripts/media-types --check"
+
 # Release
 [tasks."package:web"]
 description = "Pack the release bundle of the web app, which build:dioxus writes, in dist/"

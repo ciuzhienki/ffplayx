@@ -18,9 +18,9 @@ use crate::hooks::use_fullscreen_tracking;
 use crate::hooks::use_window_state_tracking;
 use crate::i18n::t;
 use crate::icons::{Icon, Svg};
-#[cfg(feature = "web")]
-use crate::overlay::{ACCEPT_ALL, LockButtons, Picker};
 use crate::overlay::{Alerts, Captions};
+#[cfg(feature = "web")]
+use crate::overlay::{LockButtons, Picker, accept_all};
 use crate::panel::PlaylistPanel;
 #[cfg(feature = "web")]
 use crate::player::Pick;
@@ -293,7 +293,7 @@ pub(crate) fn App() -> Element {
             {
                 #[cfg(feature = "web")]
                 rsx! {
-                    Picker { pick: Pick::Files, accept: ACCEPT_ALL }
+                    Picker { pick: Pick::Files, accept: accept_all() }
                     Picker { pick: Pick::Folder, directory: true }
                 }
                 #[cfg(feature = "desktop")]

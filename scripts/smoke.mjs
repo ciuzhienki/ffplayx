@@ -718,6 +718,22 @@ writeFileSync(
 	keys.repeatedPick = { rows: await rows(), notice: await text(".notice") };
 }
 {
+	const before = await rows();
+	await setFiles("input[type=file]", [
+		`${workDir}/tone.wma`,
+		`${workDir}/clip.avi`,
+		`${workDir}/tone.wma`,
+	]);
+	await sleep(300);
+	keys.playedElsewhere = {
+		notice: await text(".notice.warning"),
+		rowsKept: (await rows()).join("|") === before.join("|"),
+		accept: await evaluate(
+			`document.querySelector("input[type=file]").accept.split(",")`,
+		),
+	};
+}
+{
 	await setFiles("input[type=file]", [
 		`${workDir}/broken.wav`,
 		`${workDir}/gone.wav`,
@@ -1754,6 +1770,15 @@ check(
 		keys.repeatedPick.rows.join("|") === keys.rowsAfterFolderDrop.join("|") &&
 		keys.repeatedPick.notice === "already in the playlist: 3",
 	`adding the same files again: ${JSON.stringify([keys.repeatedDrop, keys.repeatedPick])}`,
+);
+check(
+	keys.playedElsewhere.notice ===
+		"files skipped: 3; this browser does not play .avi, .wma, which the desktop app plays" &&
+		keys.playedElsewhere.rowsKept &&
+		keys.playedElsewhere.accept.includes(".mkv") &&
+		keys.playedElsewhere.accept.includes(".m3u8") &&
+		!keys.playedElsewhere.accept.includes(".avi"),
+	`media that only the desktop app plays: ${JSON.stringify(keys.playedElsewhere)}`,
 );
 check(
 	keys.idleAfterClose,

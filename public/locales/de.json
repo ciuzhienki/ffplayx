@@ -126,6 +126,7 @@
 	"files added: {count}": "Hinzugefügte Dateien: {count}",
 	"files added: {count}; already in the playlist: {repeated}": "Hinzugefügte Dateien: {count}; bereits in der Wiedergabeliste: {repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "Übersprungene Dateien: {count}; sie sind keine Medien, Untertitel oder Wiedergabelisten oder nicht lesbar",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "Übersprungene Dateien: {count}; dieser Browser spielt {types} nicht ab, die Desktop-App schon",
 	"playlists skipped: {count}; only the first one opens": "Übersprungene Wiedergabelisten: {count}; nur die erste wird geöffnet",
 	"format": "Format",
 	"full screen: {reason}": "Vollbild: {reason}",

@@ -126,6 +126,7 @@
 	"files added: {count}": "追加したファイル：{count}",
 	"files added: {count}; already in the playlist: {repeated}": "追加したファイル：{count}；プレイリストに追加済み：{repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "スキップしたファイル：{count}；メディア、字幕、プレイリストではないか、読み込めませんでした",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "スキップしたファイル：{count}；このブラウザーは {types} を再生できません。デスクトップ版では再生できます",
 	"playlists skipped: {count}; only the first one opens": "スキップしたプレイリスト：{count}；開くのは最初の1つだけです",
 	"format": "フォーマット",
 	"full screen: {reason}": "全画面表示：{reason}",

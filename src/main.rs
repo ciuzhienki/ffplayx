@@ -25,6 +25,7 @@ mod i18n;
 mod icons;
 mod info;
 mod keys;
+mod media_types;
 mod overlay;
 mod page;
 mod panel;

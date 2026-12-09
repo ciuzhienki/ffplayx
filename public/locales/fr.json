@@ -126,6 +126,7 @@
 	"files added: {count}": "fichiers ajoutés : {count}",
 	"files added: {count}; already in the playlist: {repeated}": "fichiers ajoutés : {count} ; déjà dans la liste de lecture : {repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "fichiers ignorés : {count} ; ce ne sont pas des médias, des sous-titres ou des listes de lecture, ou ils sont illisibles",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "fichiers ignorés : {count} ; ce navigateur ne lit pas {types}, que l’application de bureau lit",
 	"playlists skipped: {count}; only the first one opens": "listes de lecture ignorées : {count} ; seule la première s'ouvre",
 	"format": "format",
 	"full screen: {reason}": "plein écran : {reason}",

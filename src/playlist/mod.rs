@@ -2,15 +2,6 @@
 
 pub mod format;
 
-const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "ogg", "wav", "aac", "m4a", "opus", "wma", "aiff", "ape", "mka", "webm", "mp4",
-    "m4v", "mkv", "mov", "ogv",
-];
-
-pub fn has_media_extension(name: &str) -> bool {
-    extension(name).is_some_and(|ext| MEDIA_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
-}
-
 pub fn extension(name: &str) -> Option<&str> {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     file.rsplit_once('.').map(|(_, ext)| ext)
@@ -421,13 +412,5 @@ mod tests {
         assert!(playlist.current().is_none());
         playlist.first_playable(|s| *s == "c", random);
         assert_eq!(playlist.current(), Some(&"c"));
-    }
-
-    #[test]
-    fn media_extension_check_ignores_case_and_folders() {
-        assert!(has_media_extension("song.FLAC"));
-        assert!(has_media_extension("dir.v2/clip.mkv"));
-        assert!(!has_media_extension("cover.jpg"));
-        assert!(!has_media_extension("my.music/README"));
     }
 }

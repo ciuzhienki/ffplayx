@@ -186,7 +186,7 @@ pub(super) fn CaptionMenu() -> Element {
             FileButton {
                 icon: Icon::FilePlus,
                 text: t!("Load subtitles"),
-                accept: ".srt,.vtt",
+                accept: crate::media_types::accept(&[crate::media_types::Kind::Subtitle]),
                 onfiles: move |files| {
                     player.load_subtitles(files);
                     player.close_menu();

@@ -2,11 +2,8 @@
 
 use crate::i18n::t;
 
-const EXTENSIONS: &[&str] = &["srt", "vtt"];
-
 pub fn has_subtitle_extension(name: &str) -> bool {
-    crate::playlist::extension(name)
-        .is_some_and(|ext| EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    crate::media_types::kind(name) == Some(crate::media_types::Kind::Subtitle)
 }
 
 pub fn to_webvtt(name: &str, text: &str) -> Result<String, String> {

@@ -126,6 +126,7 @@
 	"files added: {count}": "추가한 파일: {count}",
 	"files added: {count}; already in the playlist: {repeated}": "추가한 파일: {count}; 이미 재생 목록에 있음: {repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "건너뛴 파일: {count}; 미디어, 자막, 재생 목록이 아니거나 읽을 수 없었습니다",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "건너뛴 파일: {count}; 이 브라우저는 {types}을(를) 재생하지 못하지만 데스크톱 앱은 재생합니다",
 	"playlists skipped: {count}; only the first one opens": "건너뛴 재생 목록: {count}; 첫 번째 목록만 열립니다",
 	"format": "형식",
 	"full screen: {reason}": "전체 화면: {reason}",

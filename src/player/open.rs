@@ -15,14 +15,14 @@ use super::captions::attached;
 use super::describe_js;
 use super::entry::AttachedSubtitle;
 use super::local::{
-    FileKey, file_key, find_file, is_media_type, is_playlist, read_text, resolve_local_item,
+    FileKey, file_key, find_file, is_media, is_playlist, read_text, resolve_local_item,
 };
 use super::{Entry, Media, ObjectUrl, Player, Tags, web_address};
 use crate::files::{self, LocalFile, Picked};
 use crate::hooks::random;
 use crate::i18n::t;
 use crate::playlist::format::{self, Item};
-use crate::playlist::{Playlist, Repeat, has_media_extension};
+use crate::playlist::{Playlist, Repeat};
 use crate::subtitle;
 
 /// How [`Player::import`] sets up the new playlist. The default keeps the imported order and the playlist's repeat mode.
@@ -55,6 +55,9 @@ impl Player {
         let mut media = Vec::new();
         let mut playlists = Vec::new();
         let mut subtitles = Vec::new();
+        // Media of the types that the desktop app plays and this browser does not, by extension, which the warning names.
+        #[cfg(feature = "web")]
+        let mut elsewhere: Vec<String> = Vec::new();
         for picked in files {
             if is_playlist(&picked.path) {
                 // A folder adds every media file in it, so a playlist inside it is left alone; only a playlist picked or dropped itself is imported.
@@ -64,18 +67,40 @@ impl Player {
             } else if subtitle::has_subtitle_extension(&picked.path) {
                 subtitles.push(picked.clone());
                 self.picked.write().push(picked);
-            } else if has_media_extension(&picked.path) || is_media_type(&picked.file) {
+            } else if is_media(&picked) {
                 media.push(picked.clone());
                 self.picked.write().push(picked);
             } else {
+                #[cfg(feature = "web")]
+                if crate::media_types::is_media_elsewhere(&picked.path) {
+                    let extension = crate::playlist::extension(&picked.path).unwrap_or_default();
+                    elsewhere.push(format!(".{}", extension.to_ascii_lowercase()));
+                    continue;
+                }
                 skipped += 1;
             }
         }
+        let mut problems = Vec::new();
+        #[cfg(feature = "web")]
+        if !elsewhere.is_empty() {
+            let count = elsewhere.len();
+            elsewhere.sort_unstable();
+            elsewhere.dedup();
+            let types = elsewhere.join(", ");
+            problems.push(t!(
+                "files skipped: {count}; this browser does not play {types}, which the desktop app plays",
+                count,
+                types
+            ));
+        }
         if skipped > 0 {
-            self.warn(t!(
+            problems.push(t!(
                 "files skipped: {count}; they are not media, subtitles, or playlists, or could not be read",
                 count = skipped
             ));
+        }
+        if !problems.is_empty() {
+            self.warn(problems.join("; "));
         }
 
         // A playlist picked with media files imports, and the files it names fill its entries instead of being added after them.
@@ -305,7 +330,7 @@ impl Player {
     pub fn open_launched(self, files: Vec<Picked>) {
         let first = files
             .iter()
-            .find(|p| has_media_extension(&p.path) || is_media_type(&p.file))
+            .find(|p| is_media(p))
             .map(|p| file_key(&p.file));
         self.add_picked(files, 0);
         let Some(first) = first else {

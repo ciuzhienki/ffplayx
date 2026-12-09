@@ -7,6 +7,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
 
 use crate::files::{LocalFile, Picked};
+use crate::media_types::{self, Kind};
 use crate::playlist::format;
 use crate::subtitle;
 
@@ -64,32 +65,18 @@ pub(super) fn file_key(file: &Path) -> FileKey {
     std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
 }
 
-#[cfg(feature = "web")]
-pub(super) fn is_media_type(file: &File) -> bool {
-    let kind = file.type_();
-    kind.starts_with("audio/") || kind.starts_with("video/")
-}
-
-/// Extra container/audio extensions that FFmpeg decodes natively on desktop.
-#[cfg(feature = "desktop")]
-pub(super) fn is_media_type(path: &Path) -> bool {
-    const EXTRA: &[&str] = &[
-        "aif", "ac3", "alac", "amr", "asf", "au", "avi", "caf", "dff", "divx", "dsf", "dts",
-        "eac3", "f4v", "flv", "m2a", "m2ts", "m2v", "m4b", "mp1", "mp2", "mpa", "mpc", "mpeg",
-        "mpg", "mts", "mxf", "oga", "ogm", "ra", "rm", "rmvb", "snd", "spx", "tak", "ts", "tta",
-        "vob", "wmv", "wtv", "wv", "3gp",
-    ];
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| EXTRA.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+/// Whether a picked file is media that this app opens, by the table of media types; in the browser, also a file of an extension that the table lacks, of a media type that the system gives it.
+pub(super) fn is_media(picked: &Picked) -> bool {
+    #[cfg(feature = "web")]
+    if media_types::kind(&picked.path).is_none() {
+        let kind = picked.file.type_();
+        return kind.starts_with("audio/") || kind.starts_with("video/");
+    }
+    media_types::is_media(&picked.path)
 }
 
 pub(super) fn is_playlist(path: &str) -> bool {
-    crate::playlist::extension(path).is_some_and(|ext| {
-        ["m3u", "m3u8", "pls"]
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(ext))
-    })
+    media_types::kind(path) == Some(Kind::Playlist)
 }
 
 pub(super) fn find_file(picked: &[Picked], location: &str) -> Option<LocalFile> {

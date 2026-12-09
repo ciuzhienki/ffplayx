@@ -126,6 +126,7 @@
 	"files added: {count}": "已新增檔案：{count}",
 	"files added: {count}; already in the playlist: {repeated}": "已新增檔案：{count}；已在播放清單中：{repeated}",
 	"files skipped: {count}; they are not media, subtitles, or playlists, or could not be read": "已略過檔案：{count}；它們不是媒體、字幕或播放清單，或無法讀取",
+	"files skipped: {count}; this browser does not play {types}, which the desktop app plays": "已略過檔案：{count}；此瀏覽器無法播放 {types}，桌面版可以播放",
 	"playlists skipped: {count}; only the first one opens": "已略過播放清單：{count}；只開啟第一個",
 	"format": "格式",
 	"full screen: {reason}": "全螢幕：{reason}",
