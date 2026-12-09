@@ -27,7 +27,7 @@ pub(super) fn use_page_effects(
             .map(|(_, url)| url.url().to_string());
         let track = {
             let list = player.playlist.read();
-            // A finished playlist stays a paused session, since play starts it over.
+            // A finished playlist stays a paused session, since play goes back into its last entry.
             match list.current() {
                 Some(entry) => {
                     let meta = entry.meta();

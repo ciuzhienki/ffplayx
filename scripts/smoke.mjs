@@ -110,8 +110,7 @@ const center = (selector) =>
     const r = document.querySelector('${selector}').getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   })()`);
-const click = async (selector) => {
-	const { x, y } = await center(selector);
+const clickAt = async ({ x, y }) => {
 	for (const type of ["mousePressed", "mouseReleased"]) {
 		await send("Input.dispatchMouseEvent", {
 			type,
@@ -122,6 +121,33 @@ const click = async (selector) => {
 		});
 	}
 };
+const click = async (selector) => clickAt(await center(selector));
+// A point of the stage that no panel covers, where a click plays or pauses.
+const stagePoint = () =>
+	evaluate(`(() => {
+    const stage = document.querySelector(".stage");
+    const r = stage.getBoundingClientRect();
+    const y = r.y + r.height / 2;
+    for (let i = 1; i < 10; i++) {
+      const x = r.x + (r.width * i) / 10;
+      if (stage.contains(document.elementFromPoint(x, y))) return { x, y };
+    }
+  })()`);
+// How the end of the playlist shows: the picture toned, the words for a screen reader, and where the media stands.
+const ending = () =>
+	evaluate(`(() => {
+    const media = document.querySelector("video");
+    return {
+      toned: document.querySelector(".stage").classList.contains("finished"),
+      filter: getComputedStyle(document.querySelector(".stage > .picture")).filter,
+      said: document.querySelector(".alerts .announce")?.textContent ?? null,
+      paused: media.paused,
+      left: media.duration - media.currentTime,
+      at: media.currentTime,
+      current: document.querySelector('.track[aria-current="true"] .name')?.textContent ?? null,
+      first: document.querySelector(".track:not(.broken) .name")?.textContent ?? null,
+    };
+  })()`);
 const moveMouse = (x, y) =>
 	send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
 const accessible = accessibilityChecker(evaluate, process.env.AXE);
@@ -725,15 +751,12 @@ writeFileSync(
 			`[...document.querySelectorAll(".track.broken .name")].map((e) => e.textContent).sort()`,
 		),
 	};
-	const finished = () =>
-		evaluate(
-			`document.querySelector(".message:not(.error)")?.textContent ?? null`,
-		);
+	// The last entry cannot play, so the playlist ends with nothing to show, and a click starts it over.
 	await sleep(3000);
-	keys.finished = await finished();
-	await click(".message");
-	await sleep(100);
-	keys.finishedDismissed = await finished();
+	keys.finished = await ending();
+	await clickAt(await stagePoint());
+	await sleep(300);
+	keys.finishedRestarted = await ending();
 }
 {
 	await setFiles("input[type=file]", [
@@ -835,6 +858,29 @@ writeFileSync(
 	await click('button[aria-label="Visuals"]');
 	await sleep(300);
 	keys.videoAgain = await state();
+	// The video is the last entry: with repeat off, played to its end, it stays there toned, a click shows it in its own colors, and the next starts the playlist over.
+	const repeat = async (label) => {
+		for (let i = 0; i < 3; i++) {
+			if (
+				await evaluate(
+					`!!document.querySelector('button[aria-label="Repeat: ${label}"]')`,
+				)
+			)
+				return;
+			await click('button[aria-label^="Repeat"]');
+		}
+	};
+	await repeat("off");
+	await press("9");
+	for (let i = 0; i < 40 && !(await ending()).toned; i++) await sleep(100);
+	keys.videoEnded = await ending();
+	await clickAt(await stagePoint());
+	await sleep(300);
+	keys.videoResumed = await ending();
+	await clickAt(await stagePoint());
+	await sleep(300);
+	keys.videoRestarted = await ending();
+	await repeat("one track");
 }
 {
 	await setFiles("input[type=file]", [`${workDir}/tagged.flac`]);
@@ -952,8 +998,9 @@ if (keys.pipButton) {
 keys.tooltips = await evaluate(
 	`document.querySelectorAll("button[title]").length`,
 );
-// Closing the playlist under the mouse must not keep the panels from hiding, which they do only while playing; the playlist finished above, and play starts it over.
-if (await evaluate(`document.querySelector("video").paused`)) {
+// Closing the playlist under the mouse must not keep the panels from hiding, which they do only while playing; once the playlist has finished, the first press goes back into its last entry, and the next starts it over.
+for (let i = 0; i < 2; i++) {
+	if (!(await evaluate(`document.querySelector("video").paused`))) break;
 	await press(" ");
 	await sleep(300);
 }
@@ -1524,8 +1571,31 @@ check(
 	`replacing the video with no visual chosen: ${JSON.stringify(keys.videoBlack)}, layers empty ${keys.videoBlackLayers}`,
 );
 check(
-	keys.finished === "finished" && keys.finishedDismissed === null,
-	`finished line: ${keys.finished}, after dismissing ${keys.finishedDismissed}`,
+	keys.finished.toned &&
+		keys.finished.said === "The playlist has played to its end" &&
+		keys.finished.paused &&
+		!keys.finishedRestarted.toned &&
+		keys.finishedRestarted.said === null &&
+		!keys.finishedRestarted.paused &&
+		keys.finishedRestarted.at < 1 &&
+		keys.finishedRestarted.current === keys.finishedRestarted.first,
+	`the end of the playlist on an entry that cannot play, then a click: ${JSON.stringify([keys.finished, keys.finishedRestarted])}`,
+);
+check(
+	keys.videoEnded.toned &&
+		keys.videoEnded.filter.includes("sepia") &&
+		keys.videoEnded.paused &&
+		!keys.videoResumed.toned &&
+		keys.videoResumed.filter === "none" &&
+		keys.videoResumed.said === null &&
+		keys.videoResumed.paused &&
+		keys.videoResumed.left < 0.5 &&
+		keys.videoResumed.current === "clip.webm" &&
+		!keys.videoRestarted.toned &&
+		!keys.videoRestarted.paused &&
+		keys.videoRestarted.at < 1 &&
+		keys.videoRestarted.current === keys.videoRestarted.first,
+	`a video played to the end of the playlist, then a click, then another: ${JSON.stringify([keys.videoEnded, keys.videoResumed, keys.videoRestarted])}`,
 );
 check(
 	!keys.pipButton ||
