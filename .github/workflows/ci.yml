@@ -20,7 +20,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # For a tag: the run of CI that passed on the same commit for a push to main, which `mise run release` waits for before it tags. The tag then publishes the web app that run built rather than check and build it all again; without such a run, as for a tag pushed by hand before CI passed, it checks and builds everything itself, from no cache.
+  passed:
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      actions: read
+    uses: ./.github/workflows/passed.yml
+
   check:
+    needs: passed
+    # `!cancelled()`, or the job is skipped with the one above, as in every run but that of a tag.
+    if: ${{ !cancelled() && !needs.passed.outputs.run }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:latest
     timeout-minutes: 90
@@ -52,7 +62,7 @@ jobs:
       - run: |
           scripts/setup/rust
           echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-      # A failed run keeps what it compiled too, so the next one starts where it stopped. The run of a tag, which publishes what it builds, restores no cache, which another run could have filled with code of its own.
+      # A failed run keeps what it compiled too, so the next one starts where it stopped. The run of a tag that builds what it publishes, since no run passed on its commit before, restores no cache, which another run could have filled with code of its own.
       - uses: actions/cache/restore@v6
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
@@ -85,31 +95,37 @@ jobs:
           name: smoke
           path: target/smoke.png
           if-no-files-found: ignore
-      - if: startsWith(github.ref, 'refs/tags/v')
+      # For every push, so that a tag can publish what the push of its commit to main built.
+      - if: github.event_name == 'push'
         run: mise run package:web
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
         with:
           name: web
           path: dist/*.tar.gz
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
+    needs: [passed, check]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
       id-token: write
+      # For the artifacts of another run.
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           # `goreleaser` checks that the tag is at HEAD, among the tags before it.
           fetch-depth: 0
+      # From the run that passed on the commit, or else from this one; a token makes the action look in another run.
       - uses: actions/download-artifact@v8
         with:
           name: web
           path: dist
+          run-id: ${{ needs.passed.outputs.run || github.run_id }}
+          github-token: ${{ needs.passed.outputs.run && github.token || '' }}
       - uses: jdx/mise-action@v5
         with:
           install_args: cosign goreleaser
