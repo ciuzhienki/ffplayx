@@ -9,6 +9,7 @@ fn launch(args: &[String]) -> Launch {
     match parse(args) {
         Action::Run(launch) => launch,
         Action::Print(text) | Action::Fail(text) => panic!("{args:?}: {text}"),
+        Action::Register(add) => panic!("{args:?}: register {add}"),
     }
 }
 

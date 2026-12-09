@@ -100,6 +100,8 @@ ffplayx -V spectrogram,bars:log -s 1.25 -t 1:30 album/ track.mkv -c track.srt
 
 Run `ffplayx --help` for the full option list.
 
+On Windows, where no MSI installed it, such as from Scoop or as the bare executable, `ffplayx --register` offers the player in Open with and Default apps for the files it plays, for the current user, and `ffplayx --unregister` undoes it.
+
 ## Maintenance
 
 <!-- Maintenance status. By default, write: "This is a personal project maintained during spare time." -->

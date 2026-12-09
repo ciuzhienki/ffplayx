@@ -19,7 +19,10 @@ options:
   -V VISUALS    visuals, as spectrogram,bars:log, or none
   -S            shuffle playback order
   -h, --help    show this help and exit
-  --version     show version and exit";
+  --version     show version and exit
+  --register    offer FFplayx in Open with and Default apps of Windows for the
+                files it plays, for this user, and exit
+  --unregister  undo --register, and exit";
 
 #[derive(Clone, Default)]
 pub struct Launch {
@@ -33,6 +36,8 @@ pub enum Action {
     Run(Launch),
     Print(String),
     Fail(String),
+    /// `--register`, or `--unregister` for false.
+    Register(bool),
 }
 
 enum LastTarget {
@@ -58,6 +63,8 @@ where
             match arg.as_str() {
                 "-h" | "--help" => return Action::Print(USAGE.to_string()),
                 "--version" => return Action::Print(format!("ffplayx {VERSION}")),
+                "--register" => return Action::Register(true),
+                "--unregister" => return Action::Register(false),
                 "--" => {
                     after_double_dash = true;
                     continue;
@@ -153,6 +160,8 @@ mod tests {
     fn parses_options_urls_and_help() {
         assert!(matches!(parse(["--help"]), Action::Print(t) if t.contains("usage: ffplayx")));
         assert!(matches!(parse(["--version"]), Action::Print(t) if t.starts_with("ffplayx ")));
+        assert!(matches!(parse(["--register"]), Action::Register(true)));
+        assert!(matches!(parse(["--unregister"]), Action::Register(false)));
         assert!(matches!(parse(["-z"]), Action::Fail(_)));
         assert!(matches!(parse(["-t"]), Action::Fail(_)));
 

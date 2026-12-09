@@ -94,6 +94,17 @@ fn main() {
             eprintln!("E ffplayx: {err}");
             std::process::exit(1);
         }
+        // Before FFmpeg, which registering needs not.
+        cli::Action::Register(add) => match media_types::register::apply(add) {
+            Ok(text) => {
+                println!("{text}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("E ffplayx: {err}");
+                std::process::exit(1);
+            }
+        },
     };
     #[cfg(windows)]
     close_own_console();

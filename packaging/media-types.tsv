@@ -1,4 +1,4 @@
-# The types of file that FFplayx opens, one extension a line, which src/media_types.rs reads, scripts/media-types writes into MimeType of ffplayx.desktop and file_handlers of public/manifest.webmanifest, and the Windows packages of ffplayx-packaging offer FFplayx for.
+# The types of file that FFplayx opens, one extension a line, which src/media_types/mod.rs reads, scripts/media-types writes into MimeType of ffplayx.desktop and file_handlers of public/manifest.webmanifest, and the Windows packages of ffplayx-packaging offer FFplayx for.
 # Columns, separated by tabs: the extension; its kind, audio, video, playlist, or subtitle; whether the web app opens it, yes, no, or check, as the canPlayType of the browser says of the first MIME type, since browsers differ; and its MIME types, separated by commas, by the names of the shared MIME database of freedesktop.org first.
 # The desktop app opens every line, since FFmpeg reads what a file holds rather than its extension.
 mp3	audio	yes	audio/mpeg

@@ -43,7 +43,7 @@ flowchart LR
 
 Start at `src/lib.rs` (`viz/`, `scope/`, `engine/`) and `src/main.rs` (feature entry point), then follow `src/app/` and `src/player/` for the shared UI and state, and `src/page.rs` for the bridge into `public/`. Headless browser and accessibility checks live in `scripts/smoke` and `scripts/smoke.mjs`.
 
-The types of file that the player opens are the lines of `packaging/media-types.tsv`: `src/media_types.rs` reads them, `mise run fmt:media-types` writes them into the desktop file and the web manifest, and the Windows packages of `ffplayx-packaging` take them. A new type is a line there, whose last column says whether the web app opens it always, never, or as the browser says.
+The types of file that the player opens are the lines of `packaging/media-types.tsv`: `src/media_types/mod.rs` reads them, `mise run fmt:media-types` writes them into the desktop file and the web manifest, and the Windows packages of `ffplayx-packaging` take them. A new type is a line there, whose last column says whether the web app opens it always, never, or as the browser says.
 
 ## Development Setup
 

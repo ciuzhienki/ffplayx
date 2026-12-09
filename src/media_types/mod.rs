@@ -2,6 +2,9 @@
 
 use std::sync::LazyLock;
 
+#[cfg(feature = "desktop")]
+pub mod register;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Audio,
@@ -30,7 +33,7 @@ struct MediaType {
 }
 
 static TYPES: LazyLock<Vec<MediaType>> =
-    LazyLock::new(|| parse(include_str!("../packaging/media-types.tsv")));
+    LazyLock::new(|| parse(include_str!("../../packaging/media-types.tsv")));
 
 /// Reads the lines of the table that are not comments, each `extension<TAB>kind<TAB>web<TAB>MIME types`; a line of another shape is a mistake of the table, which it leaves out and the tests find.
 fn parse(text: &'static str) -> Vec<MediaType> {
@@ -90,6 +93,12 @@ pub fn opens(name: &str) -> Option<Kind> {
     find(name)
         .filter(|&(index, _)| opened(index))
         .map(|(_, t)| t.kind)
+}
+
+/// The extension of every type, which `ffplayx --register` offers the desktop app for on Windows.
+#[cfg(feature = "desktop")]
+pub fn extensions() -> impl Iterator<Item = &'static str> {
+    TYPES.iter().map(|t| t.extension)
 }
 
 /// Whether a file is media of a type that this app opens.
@@ -171,7 +180,7 @@ mod tests {
     #[test]
     fn every_line_of_the_table_has_a_known_kind_and_a_mime_type_once() {
         let types = &*TYPES;
-        let text = include_str!("../packaging/media-types.tsv");
+        let text = include_str!("../../packaging/media-types.tsv");
         for line in lines(text) {
             assert!(
                 parse_line(line).is_some(),
