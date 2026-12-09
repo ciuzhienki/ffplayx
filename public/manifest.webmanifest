@@ -1,7 +1,7 @@
 {
 	"name": "FFplayx",
 	"short_name": "FFplayx",
-	"description": "A media player with ffplay-style visuals that keeps your files on your computer.",
+	"description": "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop.",
 	"start_url": "./",
 	"scope": "./",
 	"display": "standalone",

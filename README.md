@@ -7,7 +7,7 @@
 
 <!-- The project description. -->
 
-A private media player that draws the FFplay spectrogram for music and video in the browser or on desktop.
+A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop.
 
 <!-- Optional when this is a supporting repository. The 2 to 5 ideas that the project rests on, each a plain sentence on what it does and by which means. -->
 

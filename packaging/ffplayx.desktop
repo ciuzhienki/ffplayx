@@ -2,7 +2,7 @@
 Type=Application
 Name=FFplayx
 GenericName=Media Player
-Comment=Media player with the FFplay spectrogram for music and video
+Comment=Media player with live spectrograms
 Exec=ffplayx %F
 Icon=ffplayx
 Terminal=false

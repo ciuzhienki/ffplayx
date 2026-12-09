@@ -1,9 +1,9 @@
 [package]
 name = "ffplayx"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
-description = "A private in-browser media player that draws the ffplay spectrogram for music and video. Files never leave the computer. Written in Rust and WebAssembly."
+description = "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop."
 homepage = "https://ffplayx.ciuzhienki.org"
 
 [dependencies]

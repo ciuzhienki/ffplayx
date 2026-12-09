@@ -8,17 +8,25 @@
   <developer id="org.ciuzhienki">
     <name>Zoo</name>
   </developer>
-  <summary>Media player that draws the FFplay spectrogram for music and video</summary>
+  <summary>Media player with live spectrograms</summary>
   <description>
     <p>
-      FFplayx plays local and remote audio and video with FFmpeg and draws the stereo
-      spectrogram of ffplay -showmode rdft, with frequency bars, playlists, tags, and external
-      or embedded subtitles.
+      FFplayx is a lightweight, slightly geeky player of music and video that draws, as they
+      play, the stereo spectrogram of FFplay:
+      low pitches at the bottom, the left channel in red, the right in green, and sound from the
+      center in gray to white. Frequency bars, linear or logarithmic, can join it or take its
+      place.
+    </p>
+    <p>
+      Around it is a full player: playlists of files, folders, M3U, and PLS, and web links;
+      tags and cover art; external and embedded subtitles; A-B loops, frame steps, speed, and
+      the playback statistics of FFplay, all at the keyboard. FFmpeg decodes, so formats that
+      browsers refuse, such as WMA, APE, and AVI, play too.
     </p>
   </description>
   <screenshots>
     <screenshot type="default">
-      <image>https://ffplayx.ciuzhienki.org/media/screenshot.png</image>
+      <image>https://ffplayx.ciuzhienki.org/media/screenshot.jpg</image>
       <caption>The spectrogram while music plays</caption>
     </screenshot>
   </screenshots>
@@ -26,6 +34,7 @@
   <url type="homepage">https://ffplayx.ciuzhienki.org</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.2" date="2026-12-09"/>
     <release version="0.1.1" date="2026-12-09"/>
     <release version="0.1.0" date="2026-12-08"/>
   </releases>
