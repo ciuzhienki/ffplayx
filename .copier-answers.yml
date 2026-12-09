@@ -1,6 +1,6 @@
 # TEMPLATE MANAGED
 # Copier writes this file.
-_commit: v0.1.1
+_commit: v0.1.2
 _src_path: https://github.com/ciuzhienki/template.git
 contributing: true
 deploy: true
@@ -13,3 +13,4 @@ license: mit
 pandoc: false
 project_name: FFplayx
 project_slug: ffplayx
+rust_kind: bin

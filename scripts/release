@@ -90,4 +90,14 @@ else
   log W "cannot ask GitHub whether CI passed on $commit (hint: make sure that it did before you push the tag)"
 fi
 git tag -a "$tag" -m "$tag"
+# The description of the repository on GitHub, as README.md says it, which scripts/description reads; a remote elsewhere, or a gh that cannot change it, leaves it as it is.
+if [[ $(git remote get-url origin 2>/dev/null) == *github.com[:/]* ]] && command -v gh >/dev/null &&
+  about=$("$DIR/description" --print 2>/dev/null) && [[ -n $about ]] &&
+  [[ $(gh repo view --json description --jq .description 2>/dev/null) != "$about" ]]; then
+  if gh repo edit --description "$about" >/dev/null 2>&1; then
+    log I "$tag: set the description of the repository on GitHub to that of README.md"
+  else
+    log W "cannot set the description of the repository on GitHub (hint: gh repo edit --description, with what scripts/description --print prints)"
+  fi
+fi
 log I "$tag: completed ($("$DIR/log" elapsed "$start" $$)) (hint: git push origin $tag)"

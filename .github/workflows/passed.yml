@@ -1,0 +1,30 @@
+# TEMPLATE MANAGED
+# For the run of CI for a tag: the run of the same workflow that passed on the same commit for a push to a branch, which `mise run release` waits for before it tags, so that the run for the tag publishes what that run built and checked rather than check and build it all again. Its output run is the ID of that run, or empty without one, as for a tag pushed by hand before CI passed, when the run for the tag checks and builds everything itself. The job that calls it grants actions: read, which it needs to list the runs, as the job that downloads the artifacts of that run does.
+name: Passed
+
+on:
+  workflow_call:
+    outputs:
+      run:
+        description: The ID of the run that passed on the commit, or empty
+        value: ${{ jobs.passed.outputs.run }}
+
+jobs:
+  passed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.run.outputs.run }}
+    steps:
+      - id: run
+        # GITHUB_WORKFLOW_REF names the workflow that calls this one, such as owner/repo/.github/workflows/ci.yml@refs/tags/v0.1.0; a tag such as v0.1.0 is a ref whose name starts with v, which no run for a branch has, as in scripts/release.
+        run: |
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --workflow "$(basename "${GITHUB_WORKFLOW_REF%@*}")" --json databaseId,event,headBranch,conclusion --jq '
+            [.[] | select(.event == "push" and (.headBranch | startswith("v") | not))][0] | select(.conclusion == "success") | .databaseId') ||
+            echo "::warning::cannot ask GitHub for the runs on $GITHUB_SHA, so this run checks and builds it all"
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          [ -z "$run" ] || echo "::notice::CI passed on $GITHUB_SHA in run $run, whose artifacts this run publishes"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -57,12 +57,21 @@ run = "scripts/ls-files '*.md' | xargs -0 -r rumdl fmt --silent --config .rumdl.
 [tasks."fmt:sh"]
 run = "scripts/ls-files | xargs -0 -r shfmt -f=0 | xargs -0 -r shfmt -w -i 2 -s"
 
+# Not of the staged files alone, which a description in other files depends on; lint:description fails for them instead.
+[tasks."fmt:description"]
+description = "Write the description of README.md wherever else the project repeats it, and the name and summary of the AppStream file in each desktop file"
+run = "[[ ${LS_FILES:-} == staged ]] || scripts/description"
+
 [tasks."fmt:toml"]
 run = "scripts/ls-files '*.toml' | xargs -0 -r taplo fmt"
 
 # Lint, of the files that scripts/ls-files lists, without the network.
 [tasks.lint]
 depends = ["lint:*"]
+
+[tasks."lint:description"]
+description = "Check that every file that repeats the description of README.md, or the name and summary of the AppStream file, says the same"
+run = "scripts/description --check"
 
 [tasks."lint:docs"]
 description = "Check that README.md and CONTRIBUTING.md keep their required layouts"

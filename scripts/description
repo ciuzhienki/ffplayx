@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Keeps the description of the project in one place, the paragraph under <!-- The project description. --> in README.md, and writes it as plain text wherever another file of the project repeats it: description of .copier-answers.yml, of [package] or [workspace.package] in Cargo.toml, and of [project] in pyproject.toml, the <meta name="description"> of index.html, and "description" of each *.webmanifest; a file without one stays without. The only Markdown that the paragraph may hold is a link, which leaves its text, and code, which leaves its text without the backticks; the text is under 120 characters, as GitHub and the meta tag show it. With one AppStream file (*.metainfo.xml), it also writes its <name> and <summary> as Name= and Comment= of [Desktop Entry] in each *.desktop file. Each file changes only where the text differs from the one it holds, read as its format reads it. `mise run release` gives GitHub the text too, as the description of the repository.
+#
+# usage: description [--check | --print]
+#   --check  change nothing, and fail where a file says another text
+#   --print  print the plain text alone
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The script that prints a line in the format of the logs, found before any cd.
+LOG=$ROOT/scripts/log
+log() { "$LOG" "$1" description "$2"; }
+fail() {
+  log E "$1"
+  exit 1
+}
+cd "$ROOT"
+
+mode=${1:-write}
+(($# <= 1)) && [[ $mode == write || $mode == --check || $mode == --print ]] || fail "usage: description [--check | --print]"
+
+# The paragraph under the marker, its lines joined, or nothing when another comment or the end comes first.
+[[ -f README.md ]] || exit 0
+markdown=$(awk '
+  $0 == "<!-- The project description. -->" { found = 1; next }
+  !found { next }
+  /^[[:space:]]*$/ { if (text != "") exit; next }
+  text == "" && /^<!--/ { exit }
+  /^#/ { exit }
+  { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); text = text (text == "" ? "" : " ") $0 }
+  END { print text }' README.md)
+[[ -n $markdown ]] || exit 0
+# The backticks are Markdown, not a command.
+# shellcheck disable=SC2016
+text=$(sed -E -e 's/\[([^]]*)\]\([^)]*\)/\1/g' -e 's/`([^`]*)`/\1/g' <<<"$markdown")
+[[ $text != *[][\`*\<\>]* ]] || fail "the description in README.md holds Markdown other than a link or code: $markdown"
+((${#text} < 120)) || fail "the description in README.md has ${#text} characters, not under 120 (hint: shorten it)"
+if [[ $mode == --print ]]; then
+  printf '%s\n' "$text"
+  exit 0
+fi
+
+# The files of the project, staged or not, whatever LS_FILES says: the description of one depends on README.md alone.
+files() {
+  git ls-files --cached --others --exclude-standard -- "$@"
+}
+
+status=0
+# Puts <new>, a whole file, in place of <file> when they differ, or with --check reports that <file> has another <what> than <source>.
+update() {
+  local file=$1 new=$2 what=$3 source=${4:-README.md}
+  cmp -s "$file" "$new" && return
+  if [[ $mode == --check ]]; then
+    log E "$file has another $what than $source (hint: mise run fmt:description)"
+    status=1
+  else
+    cat "$new" >"$file"
+    log I "$file: wrote the $what of $source"
+  fi
+}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# A string of JSON, which TOML and YAML read as a string in double quotes too.
+json() {
+  jq -Rn --arg value "$1" '$value'
+}
+
+# The description in the given tables of a TOML file: a basic string reads as JSON does, a literal one as is.
+toml() {
+  local file=$1 tables=$2 raw current
+  [[ -f $file ]] || return 0
+  raw=$(TABLES=$tables awk '
+    /^\[/ { table = $0; sub(/[[:space:]]*(#.*)?$/, "", table) }
+    index(" " ENVIRON["TABLES"] " ", " " table " ") && /^description *= *["\047]/ {
+      sub(/^description *= */, ""); sub(/[[:space:]]*(#.*)?$/, ""); print; exit }' "$file")
+  case $raw in
+  \"*) current=$(jq -r . <<<"$raw" 2>/dev/null) || current= ;;
+  \'*) current=${raw:1:${#raw}-2} ;;
+  *) return 0 ;;
+  esac
+  [[ $current != "$text" ]] || return 0
+  VALUE=$(json "$text") TABLES=$tables awk '
+    /^\[/ { table = $0; sub(/[[:space:]]*(#.*)?$/, "", table) }
+    !done && index(" " ENVIRON["TABLES"] " ", " " table " ") && /^description *= *["\047]/ {
+      $0 = "description = " ENVIRON["VALUE"]; done = 1 }
+    { print }' "$file" >"$tmp/new"
+  update "$file" "$tmp/new" description
+}
+toml Cargo.toml '[package] [workspace.package]' "$text"
+toml pyproject.toml '[project]' "$text"
+
+# The answer, with the lines that continue it below the key, more indented, which YAML folds into one, a space between each, as Copier writes a long one.
+if [[ -f .copier-answers.yml ]] && grep -q '^description:' .copier-answers.yml; then
+  raw=$(awk '
+    /^description:/ { sub(/^description:[[:space:]]*/, ""); value = $0; found = 1; next }
+    found && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); value = value " " $0; next }
+    found { exit }
+    END { print value }' .copier-answers.yml)
+  case $raw in
+  \"*) current=$(jq -r . <<<"$raw" 2>/dev/null) || current= ;;
+  \'*)
+    current=${raw:1:${#raw}-2}
+    current=${current//\'\'/\'}
+    ;;
+  *) current=$raw ;;
+  esac
+  if [[ $current != "$text" ]]; then
+    VALUE=$(json "$text") awk '
+      /^description:/ { print "description: " ENVIRON["VALUE"]; found = 1; next }
+      found && /^[[:space:]]/ { next }
+      { found = 0; print }' .copier-answers.yml >"$tmp/new"
+    update .copier-answers.yml "$tmp/new" description
+  fi
+fi
+
+# The meta tag of the page, its text escaped as Jinja escapes it, and read with any of the escapes of HTML for the same characters.
+if [[ -f index.html ]] && grep -q '<meta name="description" content="' index.html; then
+  current=$(sed -n 's/.*<meta name="description" content="\([^"]*\)".*/\1/p' index.html | head -n 1 |
+    sed -e 's/&quot;/"/g' -e "s/&#39;/'/g" -e "s/&#x27;/'/g" -e "s/&apos;/'/g" -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g')
+  if [[ $current != "$text" ]]; then
+    value=$(sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#39;/g" <<<"$text")
+    VALUE=$value awk '!done && /<meta name="description" content="/ {
+      start = index($0, "content=\"") + 9; rest = substr($0, start); end = index(rest, "\"")
+      $0 = substr($0, 1, start - 1) ENVIRON["VALUE"] substr(rest, end); done = 1 } { print }' index.html >"$tmp/new"
+    update index.html "$tmp/new" description
+  fi
+fi
+
+# The key of a web app manifest on a line of its own, as Biome formats it, which keeps the rest of the file as it is.
+while IFS= read -r file; do
+  current=$(jq -r '.description // empty' "$file")
+  [[ -n $current && $current != "$text" ]] || continue
+  VALUE=$(json "$text") awk '!done && /^[[:space:]]*"description": "/ {
+    indent = $0; sub(/[^[:space:]].*$/, "", indent); comma = /,[[:space:]]*$/ ? "," : ""
+    $0 = indent "\"description\": " ENVIRON["VALUE"] comma; done = 1 } { print }' "$file" >"$tmp/new"
+  update "$file" "$tmp/new" description
+done < <(files '*.webmanifest')
+
+# The name and the summary of the AppStream file, the first of each without attributes, outside <developer>, which has a name of its own; a desktop file escapes a backslash alone of these.
+mapfile -t metainfo < <(files '*.metainfo.xml')
+if ((${#metainfo[@]} == 1)); then
+  xml=$(tr '\n' ' ' <"${metainfo[0]}")
+  xml=${xml//<developer[ >]*<\/developer>/}
+  unescape() {
+    sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g'
+  }
+  squeeze() {
+    tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//'
+  }
+  name='' summary=''
+  if [[ $xml == *"<name>"*"</name>"* ]]; then
+    name=${xml#*<name>} name=$(squeeze <<<"${name%%</name>*}" | unescape)
+  fi
+  if [[ $xml == *"<summary>"*"</summary>"* ]]; then
+    summary=${xml#*<summary>} summary=$(squeeze <<<"${summary%%</summary>*}" | unescape)
+  fi
+  while IFS= read -r file; do
+    NAME=${name//\\/\\\\} COMMENT=${summary//\\/\\\\} awk '
+      /^\[/ { group = $0 }
+      group == "[Desktop Entry]" && /^Name=/ && ENVIRON["NAME"] != "" { $0 = "Name=" ENVIRON["NAME"] }
+      group == "[Desktop Entry]" && /^Comment=/ && ENVIRON["COMMENT"] != "" { $0 = "Comment=" ENVIRON["COMMENT"] }
+      { print }' "$file" >"$tmp/new"
+    update "$file" "$tmp/new" "name or summary" "${metainfo[0]}"
+  done < <(files '*.desktop')
+fi
+exit "$status"
