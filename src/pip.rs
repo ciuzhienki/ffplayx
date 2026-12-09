@@ -239,7 +239,7 @@ impl Player {
             return;
         };
         let lines = [
-            message.map(|m| (if m.error { "message error" } else { "message" }, m.text)),
+            message.map(|m| ("message error", m.text)),
             notice.map(|n| (if n.warning { "warning" } else { "notice" }, n.text)),
         ];
         for (class, text) in lines.into_iter().flatten() {

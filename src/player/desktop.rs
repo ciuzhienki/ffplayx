@@ -57,14 +57,14 @@ impl Player {
             return;
         };
         self.sync_reference_rate();
-        self.loaded_entry.set(None);
+        let last = self.unload();
         let entry = self.playlist.peek().current().cloned();
         let Some(entry) = entry else {
-            engine.stop();
-            self.active_seq.set(0);
-            self.paused.set(true);
-            if !self.playlist.peek().is_empty() {
-                self.finish();
+            // The entry that played last stays where it stopped, as in the browser.
+            self.pause();
+            if last.is_none() {
+                engine.stop();
+                self.active_seq.set(0);
             }
             return;
         };
@@ -216,6 +216,9 @@ impl Player {
             if snap.ended && ended_seq != active {
                 ended_seq = active;
                 self.on_ended();
+            } else if !snap.ended && ended_seq == active {
+                // A seek back from the end, as into the entry that played last, lets the track end again.
+                ended_seq = 0;
             }
         }
     }

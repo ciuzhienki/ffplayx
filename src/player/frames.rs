@@ -6,10 +6,12 @@ use crate::i18n::t;
 use crate::page;
 
 impl Player {
+    /// Shows the next or the previous frame, paused; once the playlist has finished, the previous frame is the last of the entry that played last, in its own colors.
     pub fn step_frame(self, forward: bool) {
         if !self.loaded() {
             return;
         }
+        self.resume_ended();
         if !*self.has_picture.peek() {
             self.say(t!("frames step only in videos"));
             return;

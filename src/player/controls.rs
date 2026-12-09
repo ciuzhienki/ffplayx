@@ -29,6 +29,7 @@ const AB_LOOP_CHECK: i32 = 20;
 impl Player {
     /// Moves `delta` seconds from where playback is. The desktop player starts at a key frame near there, as `mpv` and FFplay do for the arrow keys, which is quick in a video whose key frames are far apart; the browser goes there exactly.
     pub fn seek(self, delta: f64) {
+        self.resume_ended();
         #[cfg(feature = "web")]
         {
             let Some(media) = self.video.peek().clone() else {
@@ -53,6 +54,7 @@ impl Player {
 
     /// Moves playback to `target` exactly.
     pub fn seek_to(self, target: f64) {
+        self.resume_ended();
         #[cfg(feature = "web")]
         if let Some(media) = self.video.peek().as_ref() {
             media.set_current_time(target);

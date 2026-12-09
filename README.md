@@ -5,6 +5,8 @@
 
 <!-- Optional. A banner and badges. -->
 
+![FFplayx Playing a Song, with Its Statistics and Help Open over the Spectrogram](https://ffplayx.ciuzhienki.org/media/screenshot.jpg)
+
 <!-- The project description. -->
 
 A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop.
@@ -13,13 +15,13 @@ A lightweight, slightly geeky music and video player drawing FFplay's live stere
 
 FFplayx rests on three ideas:
 
-- It works like a familiar local media player, with playlists, tags, subtitles, keyboard shortcuts, and picture-in-picture.
-- Its visuals and playback statistics match FFplay, including the stereo spectrogram of `ffplay -showmode rdft`.
-- One Rust code base runs offline in the browser and natively on desktop with FFmpeg.
+- It draws the live stereo spectrogram of `ffplay -showmode rdft` and frequency bars, and shows the playback statistics of FFplay.
+- Around the picture is a full player, with playlists, tags, subtitles, keyboard shortcuts, and picture-in-picture.
+- One Rust code base runs offline in the browser and natively on the desktop with FFmpeg.
 
 <!-- Optional. Major platform constraints. -->
 
-The web app runs in any current desktop or mobile browser and keeps every file on your device. The desktop app runs on Linux and Windows, in the packages of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
+The web app runs in any current browser and keeps every file on your device. It works on phones and tablets too, but its layout and touch controls are not yet tuned for them. The desktop app runs on Linux and Windows, in the packages of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
 
 ## Table of Contents
 
@@ -44,7 +46,7 @@ The web app runs in any current desktop or mobile browser and keeps every file o
 
 `ffplay -showmode rdft` draws a clear stereo spectrogram, but running it from a terminal offers no playlists, tag details, or subtitle controls. FFplayx brings that same view into a lightweight player that works in a browser or on desktop.
 
-Choose the web app when you want zero installation on desktop or mobile. Choose the desktop app when you need formats browsers reject (such as WMA, APE, AIFF, or AVI), embedded subtitles, direct playlist paths, or a command-line interface. Choose `mpv` when you need custom video filters or scripting.
+Choose the web app when you want nothing to install, or to play on a phone or tablet. Choose the desktop app when you need formats browsers reject (such as WMA, APE, AIFF, or AVI), embedded subtitles, direct playlist paths, or a command-line interface. Choose `mpv` when you need custom video filters or scripting.
 
 <!-- How this project works. The mental model that users need, with a small example or diagram, and the terms that Install and Usage rely on. Internal architecture belongs in `CONTRIBUTING.md`. -->
 

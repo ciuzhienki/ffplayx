@@ -73,7 +73,17 @@
 	animation-duration: 6s;
 }
 
-/* Stays until a click or `Esc` dismisses it: news such as the end of the playlist, or an error in red. */
+/* Text for a screen reader alone, which the live region of the alerts reads out. */
+.announce {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* An error, in red, which stays until a click or `Esc` dismisses it. */
 .message {
 	pointer-events: auto;
 	cursor: pointer;
@@ -222,7 +232,8 @@
 .help-panel {
 	width: min(560px, calc(100vw - 16px));
 	box-sizing: border-box;
-	max-height: calc(100vh - var(--top-height) - 24px);
+	/* Above the bottom bar, which would cover the end of a longer panel; `dvh` leaves out the toolbars of a mobile browser. */
+	max-height: calc(100dvh - var(--top-height) - var(--bar-height) - 16px);
 	overflow-y: auto;
 }
 

@@ -202,6 +202,12 @@ input[type="file"] {
 	background: #000;
 }
 
+/* Once the playlist has played to its end, the picture turns at once into an old print: blacks lift to a dim brown, and the rest takes a warm sepia cast through which every hue still shows, so that a black-and-white video or the gray of the spectrogram changes as plainly as a colorful one. A seek or a frame step goes back into the last entry, in its own colors. */
+.stage.finished > .picture,
+.stage.finished > .visuals {
+	filter: contrast(0.8) sepia(0.75) saturate(1.4) brightness(0.9);
+}
+
 /* Subtitles of a hidden video, over the visuals; they rise above the bar while it shows, as the video's own do. */
 .captions {
 	position: absolute;

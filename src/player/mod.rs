@@ -29,7 +29,6 @@ use ffplayx::engine::Engine;
 use web_sys::{Element as DomElement, HtmlCanvasElement, HtmlInputElement, HtmlVideoElement};
 
 use crate::files::Picked;
-use crate::i18n::t;
 #[cfg(feature = "web")]
 use crate::pip::PipWindow;
 use crate::playlist::Playlist;
@@ -102,11 +101,10 @@ pub struct AbLoop {
     pub end: Option<f64>,
 }
 
-/// A line that stays until dismissed or until a track plays.
+/// An error that stays until dismissed or until a track plays.
 #[derive(Clone, PartialEq)]
 pub struct Message {
     pub text: String,
-    pub error: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +194,8 @@ pub struct Player {
     pub show_playlist: Signal<bool>,
     pub show_stats: Signal<bool>,
     pub loaded_entry: Signal<Option<u64>>,
+    /// The entry that played last once the playlist has finished, which stays loaded and paused where it stopped, so that a seek or a frame step goes back into it.
+    ended_entry: Signal<Option<u64>>,
     pub side: Signal<Side>,
     pub menu: Signal<Option<Menu>>,
     /// Whether the open menu was opened by a click or a key, so leaving it keeps it open.
@@ -290,6 +290,7 @@ impl Player {
             show_playlist: owned(false),
             show_stats: owned(false),
             loaded_entry: owned(None),
+            ended_entry: owned(None),
             side: owned(saved_side().unwrap_or(Side::Left)),
             menu: owned(None),
             menu_pinned: owned(false),
@@ -322,17 +323,7 @@ impl Player {
     }
 
     pub fn fail(mut self, text: impl Into<String>) {
-        self.message.set(Some(Message {
-            text: text.into(),
-            error: true,
-        }));
-    }
-
-    fn finish(mut self) {
-        self.message.set(Some(Message {
-            text: t!("finished").into(),
-            error: false,
-        }));
+        self.message.set(Some(Message { text: text.into() }));
     }
 
     pub fn dismiss_message(mut self) {

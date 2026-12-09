@@ -87,6 +87,8 @@ pub(crate) fn App() -> Element {
     web::use_page_effects(player, idle, last_activity, wake);
 
     let loaded = player.loaded();
+    // The last frame stays once the playlist has played to its end, which the stage then fades like an old color print.
+    let finished = player.playlist.read().finished();
     let menu = (player.menu)();
     let visuals = player.shown_visuals();
     let picture_shown = player.picture_shown();
@@ -166,7 +168,7 @@ pub(crate) fn App() -> Element {
             },
 
             div {
-                class: "stage",
+                class: if finished { "stage finished" } else { "stage" },
                 onclick: move |_| {
                     if *player.locked.peek() {
                         if *idle.peek() {

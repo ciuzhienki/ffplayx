@@ -62,13 +62,10 @@ impl Player {
             return;
         }
         self.sync_reference_rate();
-        self.loaded_entry.set(None);
+        self.unload();
         let entry = self.playlist.peek().current().cloned();
         let Some(entry) = entry else {
             media.pause().or_note("pause the media");
-            if !self.playlist.peek().is_empty() {
-                self.finish();
-            }
             return;
         };
         self.subtitles.set(Vec::new());
@@ -303,7 +300,11 @@ impl Player {
         self.load_current();
     }
 
+    /// Plays or pauses, as Space, the play button, and a click on the stage do. Once the playlist has finished, the first press shows the entry that played last, where it stopped, in its own colors, and the next starts the playlist over.
     pub fn toggle_pause(self) {
+        if self.resume_ended() {
+            return;
+        }
         #[cfg(feature = "web")]
         match self.video.peek().as_ref() {
             Some(media) if !media.paused() => self.pause(),
@@ -318,13 +319,53 @@ impl Player {
         }
     }
 
-    /// Plays the current track, or starts the playlist over once it has finished.
+    /// Forgets the loaded entry before a load, and keeps it as the one that played last when the playlist has finished, which it returns; loading another forgets that too.
+    pub(super) fn unload(mut self) -> Option<u64> {
+        let last = if self.playlist.peek().finished() {
+            *self.loaded_entry.peek()
+        } else {
+            None
+        };
+        self.ended_entry.set(last);
+        self.loaded_entry.set(None);
+        last
+    }
+
+    /// Goes back into the entry that played last once the playlist has finished, which stays loaded where it stopped, as a seek or a frame step does, so that the picture shows it again in its own colors; returns whether it did.
+    pub(super) fn resume_ended(mut self) -> bool {
+        let Some(id) = *self.ended_entry.peek() else {
+            return false;
+        };
+        let position = self
+            .playlist
+            .peek()
+            .items()
+            .position(|entry| entry.id == id && entry.playable());
+        let finished = self.playlist.peek().finished();
+        self.ended_entry.set(None);
+        let (true, Some(position)) = (finished, position) else {
+            return false;
+        };
+        self.playlist.write().jump(position);
+        self.loaded_entry.set(Some(id));
+        true
+    }
+
+    /// Plays the current track, or starts the playlist over once it has finished, and from the entry that played last, shown again at its end.
     pub fn play(mut self) {
         #[cfg(feature = "web")]
         let Some(media) = self.video.peek().clone() else {
             return;
         };
-        if self.playlist.peek().current().is_none() {
+        #[cfg(feature = "web")]
+        let at_end = media.ended();
+        #[cfg(feature = "desktop")]
+        let at_end = self
+            .engine
+            .peek()
+            .as_ref()
+            .is_some_and(|e| e.snapshot().ended);
+        if self.playlist.peek().current().is_none() || at_end {
             let any = self.playlist.peek().items().any(Entry::playable);
             if any {
                 self.playlist

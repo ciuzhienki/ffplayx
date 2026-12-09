@@ -73,6 +73,11 @@ impl<T> Playlist<T> {
         self.queue.get(self.index).map(|(_, item)| item)
     }
 
+    /// Returns whether the list played to its end: it holds items, but none is current until play starts it over.
+    pub fn finished(&self) -> bool {
+        !self.is_empty() && self.current().is_none()
+    }
+
     pub fn items(&self) -> impl Iterator<Item = &T> {
         self.queue.iter().map(|(_, item)| item)
     }
@@ -270,10 +275,14 @@ mod tests {
 
     #[test]
     fn plays_in_order_or_shuffled_and_restarts_after_finishing() {
+        assert!(!Playlist::<&str>::new(false).finished());
         let mut playlist = list(false);
+        assert!(!playlist.finished());
         assert_eq!(play_order(&mut playlist), ["a", "b", "c", "d"]);
         assert!(playlist.current().is_none());
+        assert!(playlist.finished());
         playlist.first_playable(|_| true, &mut lcg());
+        assert!(!playlist.finished());
         assert_eq!(play_order(&mut playlist), ["a", "b", "c", "d"]);
 
         let mut playlist = list(true);

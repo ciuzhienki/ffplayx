@@ -204,3 +204,54 @@ fn nothing_playable_fails_and_a_missing_file_is_skipped() {
         h.notice()
     );
 }
+
+#[test]
+fn a_finished_playlist_keeps_its_last_entry_for_a_seek_or_a_step_back() {
+    let mut h = Harness::new();
+    let clip = h.media.clip("clip.mkv");
+    h.add(vec![clip]);
+    h.run_until("clip ready", |p| ready(p) && *p.has_picture.peek());
+    let id = h.act(|p| *p.loaded_entry.peek());
+    h.run_until("the playlist finishes", |p| p.playlist.peek().finished());
+    h.act(|p| assert_eq!(*p.ended_entry.peek(), id));
+
+    // A step back shows the last frame of the clip, paused, as the current entry again.
+    h.act(|p| p.step_frame(false));
+    h.act(|p| {
+        assert!(!p.playlist.peek().finished());
+        assert_eq!(*p.loaded_entry.peek(), id);
+        assert!(*p.paused.peek());
+        assert!(*p.position.peek() > 1.5, "{}", *p.position.peek());
+    });
+
+    // Played on from there, the clip ends the playlist again.
+    h.act(|p| p.play());
+    h.run_until("the playlist finishes again", |p| {
+        p.playlist.peek().finished()
+    });
+
+    // Play, as Space, the play button, or a click on the stage, first shows the clip again where it stopped, and then starts the playlist over.
+    h.act(|p| {
+        p.toggle_pause();
+        assert!(!p.playlist.peek().finished());
+        assert_eq!(*p.loaded_entry.peek(), id);
+        assert!(*p.paused.peek());
+        p.toggle_pause();
+    });
+    h.run_until("the playlist starts over", |p| {
+        p.loaded_entry.peek().is_some() && !*p.paused.peek() && *p.position.peek() < 1.0
+    });
+    h.run_until("the playlist finishes a third time", |p| {
+        p.playlist.peek().finished()
+    });
+
+    // A seek goes back into it too, where it asks.
+    h.act(|p| p.seek_to(0.5));
+    h.act(|p| {
+        assert!(!p.playlist.peek().finished());
+        assert_eq!(*p.loaded_entry.peek(), id);
+    });
+    h.run_until("the picture is at the seek", |p| {
+        (*p.position.peek() - 0.5).abs() < 0.2
+    });
+}

@@ -177,6 +177,27 @@ fn the_overlays_show_notices_messages_and_captions() {
 }
 
 #[test]
+fn the_end_of_the_playlist_is_said_to_a_screen_reader_alone() {
+    let mut h = Harness::showing(|| rsx! { Alerts {} });
+    let tone = h.media.tone("tone.wav", 0.4);
+    h.add(vec![tone]);
+    h.run_until("the playlist ends", |p| p.playlist.peek().finished());
+    let html = h.html();
+    assert!(
+        html.contains("class=\"announce\">The playlist has played to its end</span>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("class=\"message"),
+        "nothing stays in sight: {html}"
+    );
+
+    h.act(|p| p.play());
+    h.run_until("it plays again", |p| !p.playlist.peek().finished());
+    assert!(!h.html().contains("announce"));
+}
+
+#[test]
 fn the_add_menu_and_the_address_dialog_offer_their_choices() {
     let mut h = Harness::showing(|| {
         rsx! {

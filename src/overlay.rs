@@ -10,7 +10,6 @@ use web_sys::HtmlInputElement;
 
 #[cfg(feature = "web")]
 use crate::hooks::sleep;
-#[cfg(feature = "web")]
 use crate::i18n::t;
 #[cfg(feature = "web")]
 use crate::icons::{Icon, Svg};
@@ -60,13 +59,17 @@ fn LockButton(side: Side) -> Element {
 #[component]
 pub fn Alerts() -> Element {
     let player = use_context::<Player>();
+    let finished = player.playlist.read().finished();
     rsx! {
         div { class: "alerts", role: "status", "aria-live": "polite",
+            // The faded picture and the top bar show the end of the playlist; a screen reader says it.
+            if finished {
+                span { class: "announce", {t!("The playlist has played to its end")} }
+            }
             if let Some(message) = (player.message)() {
                 div {
-                    class: "message",
-                    class: if message.error { "error" },
-                    role: if message.error { "alert" },
+                    class: "message error",
+                    role: "alert",
                     "aria-keyshortcuts": keys::CLOSE.aria,
                     onclick: move |_| player.dismiss_message(),
                     "{message.text}"
