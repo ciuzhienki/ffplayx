@@ -230,12 +230,23 @@ impl Player {
                     },
                 );
                 let summary = cues.clone();
-                tracks.push(SubtitleTrack {
-                    label: label.clone(),
-                    source: SubtitleSource::External(cues),
-                });
-                let index = tracks.len() - 1;
+                // Before the tracks inside the file, which the engine may list before the file is read, so that a subtitle file comes first however long it takes; the track that shows stays the one it was.
+                let index = tracks
+                    .iter()
+                    .position(|t| matches!(t.source, SubtitleSource::Embedded(_)))
+                    .unwrap_or(tracks.len());
+                tracks.insert(
+                    index,
+                    SubtitleTrack {
+                        label: label.clone(),
+                        source: SubtitleSource::External(cues),
+                    },
+                );
                 drop(tracks);
+                let shown = *self.caption.peek();
+                if let Some(shown) = shown.filter(|&shown| shown >= index) {
+                    self.caption.set(Some(shown + 1));
+                }
                 self.show_added_subtitles(index, &label, &summary, chosen);
             }
             Err(err) => self.warn(t!("subtitle {name}: {reason}", name, reason = err)),

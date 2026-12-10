@@ -1,4 +1,5 @@
 use super::*;
+use crate::player::entry::AttachedSubtitle;
 
 fn ready(p: Player) -> bool {
     p.loaded_entry.peek().is_some() && !*p.loading.peek()
@@ -10,7 +11,9 @@ fn an_added_clip_plays_with_its_streams_subtitles_and_chapters() {
     let clip = h.media.clip("clip.mkv");
     h.add(vec![clip]);
     assert_eq!(h.notice(), "files added: 1");
-    h.run_until("clip ready", |p| ready(p) && *p.has_picture.peek());
+    h.run_until("clip ready", |p| {
+        ready(p) && *p.has_picture.peek() && p.subtitles.peek().len() == 2
+    });
     h.act(|p| {
         assert_eq!(*p.video_size.peek(), Some((64, 48)));
         assert!((*p.duration.peek() - 2.0).abs() < 0.1);
@@ -74,6 +77,31 @@ fn an_added_clip_plays_with_its_streams_subtitles_and_chapters() {
 
     h.act(|p| p.toggle_pause());
     h.run_until("the clip ends", |p| p.loaded_entry.peek().is_none());
+}
+
+#[test]
+fn a_subtitle_file_read_after_the_tracks_inside_the_clip_comes_before_them() {
+    let mut h = Harness::new();
+    let clip = h.media.clip("clip.mkv");
+    h.add(vec![clip]);
+    h.run_until("clip ready", |p| ready(p) && p.subtitles.peek().len() == 2);
+    // The track inside the clip shows, by choice, when a file read slowly comes in.
+    h.act(|p| p.select_caption(Some(1)));
+    h.act(|p| {
+        let id = p.playlist.peek().current().map(|e| e.id);
+        p.add_attached_subtitle(
+            id.expect("the clip plays"),
+            AttachedSubtitle::Text {
+                name: "late.srt".into(),
+                body: "1\n00:00:00,000 --> 00:00:01,000\nLate\n".into(),
+            },
+        );
+    });
+    h.act(|p| {
+        let labels: Vec<_> = p.subtitles.peek().iter().map(|t| t.label.clone()).collect();
+        assert_eq!(labels, ["Subtitles", "late.srt", "eng"]);
+        assert_eq!(*p.caption.peek(), Some(2));
+    });
 }
 
 #[test]
