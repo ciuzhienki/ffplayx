@@ -139,12 +139,16 @@ impl<T> Playlist<T> {
 
     /// Starts a new pass at the first item that `playable` accepts, or finishes when none does.
     ///
-    /// With shuffle on, the pass gets a new order, as `mpv` does when a looping playlist starts over, and the item that played last does not come first again.
+    /// With shuffle on, the pass gets a new order, as `mpv` does when a looping playlist starts over, and the item that played last does not come first again; a list where nothing can play keeps its order, as no pass starts.
     pub fn first_playable(
         &mut self,
         playable: impl Fn(&T) -> bool,
         random: &mut impl FnMut() -> f64,
     ) {
+        if !self.queue.iter().any(|(_, item)| playable(item)) {
+            self.index = self.queue.len();
+            return;
+        }
         if self.shuffle && self.queue.len() > 1 {
             let last = self.index.min(self.queue.len() - 1);
             self.queue.swap(0, last);
@@ -287,6 +291,23 @@ mod tests {
         let mut again = play_order(&mut playlist);
         again.sort_unstable();
         assert_eq!(again, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_shuffled_repeating_list_with_nothing_playable_stops_and_keeps_its_order() {
+        let mut playlist = list(true);
+        playlist.set_repeat(Repeat::All);
+        let order = queue(&playlist);
+        let random = &mut lcg();
+        playlist.next_playable(|_| false, random);
+        assert!(playlist.current().is_none());
+        assert_eq!(queue(&playlist), order);
+        playlist.first_playable(|_| false, random);
+        assert!(playlist.current().is_none());
+        assert_eq!(queue(&playlist), order);
+        // Once one plays again, a new pass is shuffled as before.
+        playlist.first_playable(|&item| item == "a", random);
+        assert_eq!(playlist.current(), Some(&"a"));
     }
 
     #[test]

@@ -239,6 +239,33 @@ fn nothing_playable_fails_and_a_missing_file_is_skipped() {
 }
 
 #[test]
+fn a_shuffled_repeating_playlist_where_nothing_plays_stops_in_its_order() {
+    let mut h = Harness::new();
+    h.act(|p| {
+        p.toggle_shuffle();
+        p.set_repeat(crate::playlist::Repeat::All);
+    });
+    let broken = (0..4)
+        .map(|i| h.media.write(&format!("{i}-broken.wav"), "not audio\n"))
+        .collect();
+    h.add(broken);
+    let order = h.act(|p| {
+        p.playlist
+            .peek()
+            .items()
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>()
+    });
+    h.run_until("everything failed", |p| p.message.peek().is_some());
+    h.act(|p| {
+        let now: Vec<_> = p.playlist.peek().items().map(|e| e.path.clone()).collect();
+        assert_eq!(now, order);
+        assert!(p.playlist.peek().current().is_none() && *p.paused.peek());
+        assert!(p.playlist.peek().items().all(|e| e.broken.is_some()));
+    });
+}
+
+#[test]
 fn a_finished_playlist_keeps_its_last_entry_for_a_seek_or_a_step_back() {
     let mut h = Harness::new();
     let clip = h.media.clip("clip.mkv");
