@@ -328,14 +328,13 @@ impl Player {
     pub fn toggle_fullscreen(mut self) {
         let win = dioxus::desktop::window();
         let next = !(*self.fullscreen.peek() || win.window.fullscreen().is_some());
-        win.set_fullscreen(next);
+        set_window_fullscreen(next);
         self.fullscreen.set(next);
     }
 
     #[cfg(feature = "desktop")]
     pub fn exit_fullscreen(mut self) {
-        let win = dioxus::desktop::window();
-        win.set_fullscreen(false);
+        set_window_fullscreen(false);
         self.fullscreen.set(false);
     }
 
@@ -349,4 +348,32 @@ impl Player {
             .filter(|(s, e)| s.ready && e.caught_up(s))
             .map_or_else(|| *self.position.peek(), |(s, _)| s.position)
     }
+}
+
+/// Whether the window was maximized when it entered full screen, as it is again once it leaves. On Windows, `tao` before 0.37.2, which `dioxus-desktop` 0.7 uses, keeps the client area of a maximized window without decorations off the taskbar even in full screen, so that the bar of controls stays where it was above a strip that nothing paints (tauri-apps/tao#1353); the window enters full screen restored instead.
+#[cfg(all(feature = "desktop", windows))]
+static MAXIMIZED_BEFORE_FULLSCREEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Puts the window in full screen on its monitor, or takes it out.
+#[cfg(feature = "desktop")]
+fn set_window_fullscreen(on: bool) {
+    let win = dioxus::desktop::window();
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if on && win.window.fullscreen().is_none() {
+            let maximized = win.window.is_maximized();
+            MAXIMIZED_BEFORE_FULLSCREEN.store(maximized, Relaxed);
+            if maximized {
+                win.window.set_maximized(false);
+            }
+        }
+        win.set_fullscreen(on);
+        if !on && MAXIMIZED_BEFORE_FULLSCREEN.swap(false, Relaxed) {
+            win.window.set_maximized(true);
+        }
+    }
+    #[cfg(not(windows))]
+    win.set_fullscreen(on);
 }
