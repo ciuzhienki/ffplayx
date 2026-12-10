@@ -1,4 +1,4 @@
-//! For the Windows desktop player only: the FFmpeg DLL files load on first use instead of at start, so that `src/ffmpeg_dlls.rs` can find them in a folder that a package manager chose and explain what is missing, where Windows would only refuse to start the program. The DLL names, whose major versions change with FFmpeg, come from the `bin` folder of the shared build in `FFMPEG_DIR`, which `ffmpeg-sys-next` links against. The manifest of the program, `packaging/windows/ffplayx.manifest`, goes in too.
+//! For the Windows desktop player only: the icon, from `packaging/windows/ffplayx.rc`; the FFmpeg DLL files load on first use instead of at start, so that `src/ffmpeg_dlls.rs` can find them in a folder that a package manager chose and explain what is missing, where Windows would only refuse to start the program. The DLL names, whose major versions change with FFmpeg, come from the `bin` folder of the shared build in `FFMPEG_DIR`, which `ffmpeg-sys-next` links against. The manifest of the program, `packaging/windows/ffplayx.manifest`, goes in too.
 
 use std::path::PathBuf;
 
@@ -61,6 +61,15 @@ fn main() {
         "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
         manifest.display()
     );
+    // The icon, which Explorer, the Start menu, and the types of file that `--register` or the MSI offers the player for take from the executable, as `ffplayx.exe,0`; the window sets its own at run time (src/desktop.rs), so without it only a start from a terminal shows one.
+    println!("cargo:rerun-if-changed=packaging/windows/ffplayx.ico");
+    if let Err(err) = embed_resource::compile("packaging/windows/ffplayx.rc", embed_resource::NONE)
+        .manifest_required()
+    {
+        fail(&format!(
+            "cannot compile packaging/windows/ffplayx.rc: {err}"
+        ));
+    }
     println!("cargo:rustc-env=FFPLAYX_FFMPEG_DLLS={}", names.join(";"));
     // The major version of FFmpeg, from a line such as `#define FFMPEG_VERSION "n9.1-2-g..."`, for the player to say which build to install.
     let header = bin
