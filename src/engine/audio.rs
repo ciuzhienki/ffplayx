@@ -2,11 +2,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
 
 use crate::noted::OrNote;
+
+mod tap;
+pub(crate) use tap::SampleTap;
 
 /// Default sample rate when no audio device is available (for example, in headless tests).
 const FALLBACK_RATE: u32 = 44_100;
@@ -16,94 +20,6 @@ const TARGET_BUFFER_FRAMES: u32 = 512;
 
 /// Capacity of the playback ring buffer in stereo frames (about 0.6 s at 48 kHz).
 const PLAY_RING_FRAMES: usize = 32_768;
-
-/// Capacity of the visualizer tap ring buffer in stereo frames (covers the widest FFT window).
-const TAP_FRAMES: usize = 32_768;
-
-/// Lock-free stereo ring buffer that records the newest samples sent to the speakers.
-pub(crate) struct SampleTap {
-    left: Vec<AtomicU32>,
-    right: Vec<AtomicU32>,
-    write_pos: AtomicU64,
-    cleared_at: AtomicU64,
-    sample_rate: AtomicU32,
-}
-
-impl SampleTap {
-    pub(crate) fn new(sample_rate: u32) -> Self {
-        Self {
-            left: (0..TAP_FRAMES).map(|_| AtomicU32::new(0)).collect(),
-            right: (0..TAP_FRAMES).map(|_| AtomicU32::new(0)).collect(),
-            write_pos: AtomicU64::new(0),
-            cleared_at: AtomicU64::new(0),
-            sample_rate: AtomicU32::new(sample_rate),
-        }
-    }
-
-    pub(crate) fn sample_rate(&self) -> f32 {
-        self.sample_rate.load(Ordering::Relaxed) as f32
-    }
-
-    #[inline]
-    fn write_cursor(&self) -> u64 {
-        self.write_pos.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn store_at(&self, pos: u64, l: f32, r: f32) {
-        let slot = (pos as usize) & (TAP_FRAMES - 1);
-        if let (Some(left), Some(right)) = (self.left.get(slot), self.right.get(slot)) {
-            left.store(l.to_bits(), Ordering::Relaxed);
-            right.store(r.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    #[inline]
-    fn commit(&self, next_pos: u64) {
-        self.write_pos.store(next_pos, Ordering::Release);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn push_frame(&self, l: f32, r: f32) {
-        let pos = self.write_cursor();
-        self.store_at(pos, l, r);
-        self.commit(pos + 1);
-    }
-
-    pub(crate) fn clear(&self) {
-        let pos = self.write_pos.load(Ordering::Acquire);
-        self.cleared_at.store(pos, Ordering::Release);
-    }
-
-    /// Fills `left` and `right` with up to `len` of the newest samples, oldest first.
-    pub(crate) fn read(&self, len: usize, left: &mut Vec<f32>, right: &mut Vec<f32>) {
-        left.clear();
-        right.clear();
-        let end = self.write_pos.load(Ordering::Acquire);
-        let base = self.cleared_at.load(Ordering::Acquire);
-        let avail = end.saturating_sub(base).min(TAP_FRAMES as u64) as usize;
-        let take = len.min(avail);
-        if take == 0 {
-            left.resize(len, 0.0);
-            right.resize(len, 0.0);
-            return;
-        }
-        if take < len {
-            left.resize(len - take, 0.0);
-            right.resize(len - take, 0.0);
-        }
-        let start = end - take as u64;
-        for i in 0..take {
-            let slot = ((start + i as u64) as usize) & (TAP_FRAMES - 1);
-            let load = |side: &[AtomicU32]| {
-                side.get(slot)
-                    .map_or(0.0, |s| f32::from_bits(s.load(Ordering::Relaxed)))
-            };
-            left.push(load(&self.left));
-            right.push(load(&self.right));
-        }
-    }
-}
 
 /// FIFO queue of interleaved stereo `f32` frames between the decoder and the audio callback.
 struct Queue {
@@ -193,7 +109,9 @@ impl Shared {
             out.fill(0.0);
             return;
         };
-        let mut tap_pos = self.tap.write_cursor();
+        let now = Instant::now();
+        let block_start = self.tap.write_cursor();
+        let mut tap_pos = block_start;
         let mut played = 0u64;
         for frame in out.chunks_exact_mut(channels) {
             if let Some((l, r)) = queue.pop_frame() {
@@ -215,7 +133,7 @@ impl Shared {
             }
         }
         if played > 0 {
-            self.tap.commit(tap_pos);
+            self.tap.commit_at(block_start, tap_pos, now);
             self.played_frames.fetch_add(played, Ordering::Relaxed);
         }
     }
@@ -301,7 +219,9 @@ impl AudioOut {
         let Ok(mut q) = self.shared.queue.lock() else {
             return;
         };
-        let mut tap_pos = self.shared.tap.write_cursor();
+        let now = Instant::now();
+        let block_start = self.shared.tap.write_cursor();
+        let mut tap_pos = block_start;
         let mut played = 0u64;
         for _ in 0..frames {
             if let Some((l, r)) = q.pop_frame() {
@@ -313,7 +233,7 @@ impl AudioOut {
             }
         }
         if played > 0 {
-            self.shared.tap.commit(tap_pos);
+            self.shared.tap.commit_at(block_start, tap_pos, now);
             self.shared
                 .played_frames
                 .fetch_add(played, Ordering::Relaxed);

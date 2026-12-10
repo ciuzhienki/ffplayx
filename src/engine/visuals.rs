@@ -9,7 +9,10 @@ use crate::viz::{
 };
 
 use super::audio::SampleTap;
+
+mod tick;
 use super::payload::{FRAME_KIND_VISUALS, pack_bars_layer, pack_rects_layer};
+use tick::Tick;
 
 #[derive(Default)]
 struct VideoPicture {
@@ -71,8 +74,10 @@ struct LayersState {
     layers: Vec<Layer>,
     left: Vec<f32>,
     right: Vec<f32>,
-    last_tick: Option<Instant>,
+    last_tick: Option<Tick>,
     cadence: Cadence,
+    /// Where the window of the last draw ended in the tap, which the next does not go back from.
+    audio_end: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +88,8 @@ pub struct FrameQuery {
     pub show_video: bool,
     pub prefer_yuv: bool,
     pub last_video_seq: u64,
+    /// The time of the animation frame that asks, in milliseconds of the page's clock, or `None` where the page does not say.
+    pub page_ms: Option<f64>,
 }
 
 /// Shared visual renderer and video frame store between the decoder and the asset handler.
@@ -97,7 +104,11 @@ pub(crate) struct VisualHost {
     wants_video: AtomicBool,
     prefer_yuv: AtomicBool,
     layers: Mutex<LayersState>,
+    /// Microseconds from the last request for visuals until the next period is due, by the clock of its ticks, or `NOT_DUE` when none is.
+    due_us: AtomicU64,
 }
+
+const NOT_DUE: u64 = u64::MAX;
 
 impl VisualHost {
     pub(crate) fn new() -> Self {
@@ -112,10 +123,17 @@ impl VisualHost {
             wants_video: AtomicBool::new(true),
             prefer_yuv: AtomicBool::new(true),
             layers: Mutex::new(LayersState::default()),
+            due_us: AtomicU64::new(NOT_DUE),
         }
     }
 
     /// Returns the most recent screen height reported by the monitor or webview, in CSS pixels.
+    /// Milliseconds from the last request for visuals until the next period is due, by the clock that it gave, or `None` for video and while nothing plays.
+    pub(crate) fn due_ms(&self) -> Option<f64> {
+        let due = self.due_us.load(Ordering::Relaxed);
+        (due != NOT_DUE).then(|| due as f64 / 1000.0)
+    }
+
     pub(crate) fn screen_height(&self) -> Option<u32> {
         let h = self.screen_h.load(Ordering::Relaxed);
         (h > 0).then_some(h)
@@ -283,11 +301,12 @@ impl VisualHost {
         self.wants_video.store(query.show_video, Ordering::Relaxed);
         self.prefer_yuv.store(query.prefer_yuv, Ordering::Relaxed);
         if query.show_video {
+            self.due_us.store(NOT_DUE, Ordering::Relaxed);
             let payload = self.video_payload(query.last_video_seq);
             let wait = if playing { self.video_wait_ms() } else { 0 };
             return (payload, wait);
         }
-        self.visuals_payload(query.width, query.height, playing, tap)
+        self.visuals_payload(query, playing, tap)
     }
 
     fn video_payload(&self, last_seq: u64) -> Option<Vec<u8>> {
@@ -300,19 +319,24 @@ impl VisualHost {
 
     fn visuals_payload(
         &self,
-        width: u32,
-        height: u32,
+        query: FrameQuery,
         playing: bool,
         tap: &SampleTap,
     ) -> (Option<Vec<u8>>, u32) {
+        let (width, height) = (query.width, query.height);
+        let arrived = Instant::now();
         let Ok(mut state) = self.layers.lock() else {
             return (None, 0);
         };
         let elapsed = if playing {
-            let now = Instant::now();
-            state.last_tick.replace(now).map_or(0.0, |prev| {
-                now.saturating_duration_since(prev).as_secs_f64()
-            })
+            // The animation frames of the page come once per refresh of the display, where a request reaches the engine a little earlier or later each time.
+            let tick = query
+                .page_ms
+                .filter(|ms| ms.is_finite())
+                .map_or(Tick::Arrival(arrived), Tick::Page);
+            let since = state.last_tick.and_then(|last| tick.since(last));
+            state.last_tick = Some(tick);
+            since.unwrap_or(0.0)
         } else {
             state.last_tick = None;
             state.cadence.reset();
@@ -343,7 +367,9 @@ impl VisualHost {
             let plan = CatchUp::new(step_elapsed, sample_rate);
             let mut left = std::mem::take(&mut state.left);
             let mut right = std::mem::take(&mut state.right);
-            tap.read(plan.read_len(longest), &mut left, &mut right);
+            let end = tap.end_at(arrived).max(state.audio_end);
+            state.audio_end = end;
+            tap.read_until(end, plan.read_len(longest), &mut left, &mut right);
 
             for (tail_end, sub_elapsed) in plan.steps(left.len()) {
                 for (layer, &len) in state.layers.iter_mut().zip(&lens) {
@@ -389,8 +415,11 @@ impl VisualHost {
             state.right = right;
         }
         let wait_ms = if playing && !state.layers.is_empty() {
+            let due = (state.cadence.remaining() * 1e6).round() as u64;
+            self.due_us.store(due, Ordering::Relaxed);
             state.cadence.wait_ms()
         } else {
+            self.due_us.store(NOT_DUE, Ordering::Relaxed);
             0
         };
 

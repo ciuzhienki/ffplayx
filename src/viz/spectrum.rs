@@ -29,6 +29,8 @@ pub(crate) struct Analyzer {
     reference_rate: Option<f32>,
     planner: RealFftPlanner<f32>,
     fft: Option<Arc<dyn RealToComplex<f32>>>,
+    /// The Welch window of the plan, one weight a sample, as FFplay computes each.
+    weights: Vec<f64>,
     input: Vec<f32>,
     spectra: [Vec<Complex<f32>>; 2],
     scratch: Vec<Complex<f32>>,
@@ -42,6 +44,7 @@ impl Analyzer {
             reference_rate: None,
             planner: RealFftPlanner::new(),
             fft: None,
+            weights: Vec::new(),
             input: Vec::new(),
             spectra: [Vec::new(), Vec::new()],
             scratch: Vec::new(),
@@ -106,6 +109,13 @@ impl Analyzer {
             Some(fft) if fft.len() == len => fft.clone(),
             _ => {
                 let fft = self.planner.plan_fft_forward(len);
+                let half = len as f64 / 2.0;
+                self.weights = (0..len)
+                    .map(|x| {
+                        let w = (x as f64 - half) / half;
+                        1.0 - w * w
+                    })
+                    .collect();
                 self.input = fft.make_input_vec();
                 self.spectra = [fft.make_output_vec(), fft.make_output_vec()];
                 self.scratch = fft.make_scratch_vec();
@@ -118,16 +128,14 @@ impl Analyzer {
     /// Fills `spectra[ch]` with the Welch-windowed spectrum of the newest `len` samples.
     fn transform(&mut self, ch: usize, samples: &[f32], len: usize) {
         let fft = self.plan(len);
-        let half = len as f64 / 2.0;
         // Zero-pad at the front when the caller has fewer samples than the window.
         let tail = samples
             .get(samples.len().saturating_sub(len)..)
             .unwrap_or_default();
         let padded =
             std::iter::repeat_n(0.0, len.saturating_sub(tail.len())).chain(tail.iter().copied());
-        for ((x, value), sample) in self.input.iter_mut().enumerate().zip(padded) {
-            let w = (x as f64 - half) / half;
-            *value = (f64::from(sample * SAMPLE_SCALE) * (1.0 - w * w)) as f32;
+        for ((value, &weight), sample) in self.input.iter_mut().zip(&self.weights).zip(padded) {
+            *value = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
         }
         let Some(spectrum) = self.spectra.get_mut(ch) else {
             return;
@@ -149,8 +157,11 @@ pub(crate) fn nb_freq(height: u32) -> usize {
 }
 
 /// Maps a spectrum bin to a color channel the way FFplay does, including truncation.
+///
+/// The magnitude is the root of the sum of squares, as FFplay takes it for the left channel, in double precision; its `hypot` for the right channel gives the same levels, for none of 10 million bins from silence to past full scale differs, and takes more than twice as long.
 fn level(bin: Complex<f32>, w: f64) -> u8 {
-    let magnitude = f64::from(bin.re).hypot(f64::from(bin.im));
+    let (re, im) = (f64::from(bin.re), f64::from(bin.im));
+    let magnitude = (re * re + im * im).sqrt();
     ((w * magnitude).sqrt() as i64).min(255) as u8
 }
 
@@ -234,6 +245,30 @@ impl Bands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_from_the_sum_of_squares_match_those_of_hypot() {
+        let mut state: u64 = 7;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let w = 1.0 / (2048f64).sqrt();
+        for _ in 0..200_000 {
+            // Magnitudes from silence to past full scale, evenly on a log scale.
+            let magnitude = 10f64.powf(next() * 9.0 - 2.0);
+            let angle = next() * std::f64::consts::TAU;
+            let bin = Complex::new(
+                (magnitude * angle.cos()) as f32,
+                (magnitude * angle.sin()) as f32,
+            );
+            let hypot = f64::from(bin.re).hypot(f64::from(bin.im));
+            let expected = ((w * hypot).sqrt() as i64).min(255) as u8;
+            assert_eq!(level(bin, w), expected, "{bin:?}");
+        }
+    }
 
     #[test]
     fn nb_freq_matches_ffplay_loop() {

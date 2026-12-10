@@ -86,17 +86,21 @@ type Answer = Result<Response<Vec<u8>>, dioxus::desktop::wry::http::Error>;
 /// The next frame that the page draws: its payload, a single byte that says the engine idles, or nothing yet, with the milliseconds until the next one when the engine knows them.
 fn frame_response(player: Player, query: &str) -> Answer {
     let query = parse_frame_query(query);
-    let (payload, idle, wait_ms) = match player.engine.peek().as_ref() {
+    let (payload, idle, wait_ms, due_ms) = match player.engine.peek().as_ref() {
         Some(e) => {
             let (p, wait_ms) = e.next_frame(query);
             let idle = p.is_none() && !e.is_playing();
-            (p, idle, wait_ms)
+            (p, idle, wait_ms, e.visuals_due_ms())
         }
-        None => (None, true, 0),
+        None => (None, true, 0, None),
     };
     let with_wait = |mut builder: dioxus::desktop::wry::http::response::Builder| {
         if wait_ms > 0 {
             builder = builder.header("X-Next-Ms", wait_ms.to_string());
+        }
+        // The page asks again on the first animation frame at or after it, as one before would find nothing to draw.
+        if let Some(due) = due_ms {
+            builder = builder.header("X-Due-Ms", format!("{due:.3}"));
         }
         builder
     };
@@ -329,6 +333,7 @@ fn parse_frame_query(query: &str) -> FrameQuery {
         show_video: false,
         prefer_yuv: false,
         last_video_seq: 0,
+        page_ms: None,
     };
     for part in query.split('&') {
         let Some((k, v)) = part.split_once('=') else {
@@ -341,6 +346,7 @@ fn parse_frame_query(query: &str) -> FrameQuery {
             "video" => out.show_video = v == "1",
             "yuv" => out.prefer_yuv = v == "1",
             "vseq" => out.last_video_seq = v.parse().unwrap_or(0),
+            "t" => out.page_ms = v.parse().ok().filter(|ms: &f64| ms.is_finite()),
             _ => {}
         }
     }
@@ -353,15 +359,17 @@ mod tests {
 
     #[test]
     fn the_page_asks_for_frames_and_previews_in_its_query() {
-        let query = parse_frame_query("w=640&h=360&sh=1440&video=1&yuv=0&vseq=7&junk&x=1&w2=3");
+        let query =
+            parse_frame_query("w=640&h=360&sh=1440&video=1&yuv=0&vseq=7&t=1234.5&junk&x=1&w2=3");
         assert_eq!(
             (query.width, query.height, query.screen_height),
             (640, 360, 1440)
         );
         assert!(query.show_video && !query.prefer_yuv);
         assert_eq!(query.last_video_seq, 7);
-        let empty = parse_frame_query("w=wide&video=yes");
-        assert!(empty.width == 0 && !empty.show_video);
+        assert_eq!(query.page_ms, Some(1234.5));
+        let empty = parse_frame_query("w=wide&video=yes&t=NaN");
+        assert!(empty.width == 0 && !empty.show_video && empty.page_ms.is_none());
 
         assert_eq!(parse_preview_query("seq=3&t=1500"), (3, 1.5));
         assert_eq!(parse_preview_query("t=soon&seq"), (0, 0.0));
@@ -387,7 +395,9 @@ mod tests {
         h.add(vec![clip]);
         h.run_until("a picture to draw", |p| {
             let answer = frame_response(p, "w=64&h=48&video=1").unwrap();
-            answer.status() == StatusCode::OK && answer.body().first() != Some(&FRAME_KIND_IDLE)
+            answer.headers().get("X-Due-Ms").is_none()
+                && answer.status() == StatusCode::OK
+                && answer.body().first() != Some(&FRAME_KIND_IDLE)
         });
         h.run_until("a preview of the clip", |p| {
             let engine = p.engine.peek().clone();
@@ -407,6 +417,35 @@ mod tests {
         assert_eq!(cover.status(), StatusCode::OK);
         assert_eq!(cover.headers().get("Content-Type").unwrap(), "image/png");
         assert!(cover.body().starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn visuals_say_when_their_next_draw_is_due() {
+        use crate::player::tests::Harness;
+        use crate::visual::Visual;
+
+        let mut h = Harness::new();
+        let tone = h.media.tone("tone.wav", 3.0);
+        h.add(vec![tone]);
+        h.run_until("the tone plays", |p| {
+            p.engine.peek().as_ref().is_some_and(|e| e.is_playing())
+        });
+        h.act(|p| p.click_visual(Visual::Bars));
+        let due = |answer: &Response<Vec<u8>>| {
+            let header = answer.headers().get("X-Due-Ms").expect("a due time");
+            header.to_str().unwrap().parse::<f64>().unwrap()
+        };
+        // The first request starts the clock of the page, a whole period before the first draw.
+        let first = h.act(|p| frame_response(p, "w=320&h=180&t=1000")).unwrap();
+        assert_eq!(due(&first), 20.0);
+        let early = h
+            .act(|p| frame_response(p, "w=320&h=180&t=1016.5"))
+            .unwrap();
+        assert_eq!(early.status(), StatusCode::NO_CONTENT);
+        assert_eq!(due(&early), 3.5);
+        let drawn = h.act(|p| frame_response(p, "w=320&h=180&t=1033")).unwrap();
+        assert_eq!(drawn.status(), StatusCode::OK);
+        assert_eq!(due(&drawn), 7.0);
     }
 
     #[test]

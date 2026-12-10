@@ -272,6 +272,11 @@ impl Engine {
         (payload, wait_ms)
     }
 
+    /// Milliseconds from the last request for visuals until their next draw is due; a request before then finds nothing to draw.
+    pub fn visuals_due_ms(&self) -> Option<f64> {
+        self.visuals.due_ms()
+    }
+
     pub fn draw_stats(&self) -> crate::viz::DrawStats {
         let sample_rate = self.tap.sample_rate();
         crate::viz::DrawStats {

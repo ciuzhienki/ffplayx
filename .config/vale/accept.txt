@@ -11,3 +11,4 @@ WinGet
 FFmpeg
 FFplay
 FFplayx
+Welch

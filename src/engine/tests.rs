@@ -74,6 +74,7 @@ fn decodes_audio_renders_spectrogram_and_probes_metadata() {
         show_video: false,
         prefer_yuv: true,
         last_video_seq: 0,
+        page_ms: None,
     });
     assert!(
         payload
@@ -196,6 +197,7 @@ fn a_playing_clip_sends_pictures_shows_subtitles_and_ends() {
         show_video: true,
         prefer_yuv: true,
         last_video_seq: 0,
+        page_ms: None,
     };
     let yuv = wait_for_payload(&engine, query, FRAME_KIND_VIDEO_YUV);
     assert_eq!(yuv.len(), 18 + 64 * 48 * 3 / 2);

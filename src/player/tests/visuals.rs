@@ -19,6 +19,7 @@ fn draw(p: Player) {
             show_video: true,
             prefer_yuv: false,
             last_video_seq: 0,
+            page_ms: None,
         });
     }
 }
@@ -61,13 +62,15 @@ fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
     h.act(|p| p.click_visual(Visual::Bars));
     h.act(|p| p.click_visual(Visual::Spectrogram));
     h.act(|p| assert!(p.shown_visuals().is_empty()));
-    let stats = h.act(|p| p.stats("draws=60 fetch=2 fps=59.9 mode=visuals"));
+    let stats =
+        h.act(|p| p.stats("requests=72.0 draws=60 empty=12.0 fetch=2 fps=59.9 mode=visuals"));
     let visuals = stats.iter().find(|s| s.title == "Visuals").unwrap();
     assert!(
         visuals
             .lines
             .iter()
-            .any(|l| l.starts_with("60.0 draws/s, fetch 2 ms"))
+            .any(|l| l == "72.0 requests/s, 60.0 draws/s, 12.0 empty/s")
+            && visuals.lines.iter().any(|l| l.starts_with("fetch 2 ms"))
             && visuals.lines.iter().any(|l| l == "59.9 animation frames/s"),
         "{:?}",
         visuals.lines

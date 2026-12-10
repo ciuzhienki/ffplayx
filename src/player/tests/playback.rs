@@ -59,14 +59,15 @@ fn an_added_clip_plays_with_its_streams_subtitles_and_chapters() {
     h.act(|p| p.step_frame(false));
     h.run_until("a frame step pauses", |p| *p.paused.peek());
     h.act(|p| {
-        let sections = p.stats("draws=50 fps=60 fetch=1 mode=video");
+        let sections = p.stats("requests=50.0 draws=50 empty=0.0 fps=60 fetch=1 mode=video");
         let titles: Vec<_> = sections.iter().map(|s| s.title).collect();
         assert_eq!(titles, ["Source", "Playback", "Visuals"]);
         let text: Vec<String> = sections.iter().flat_map(|s| s.lines.clone()).collect();
         assert!(text.iter().any(|l| l.contains("clip.mkv")), "{text:#?}");
         assert!(text.iter().any(|l| l.contains("Two")), "{text:#?}");
         assert!(
-            text.iter().any(|l| l.starts_with("50.0 draws/s")),
+            text.iter()
+                .any(|l| l == "50.0 requests/s, 50.0 draws/s, 0.0 empty/s"),
             "{text:#?}"
         );
         assert!(

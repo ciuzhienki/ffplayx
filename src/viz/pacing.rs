@@ -56,8 +56,12 @@ impl Cadence {
     }
 
     pub fn wait_ms(&self) -> u32 {
-        let remaining = (Rdft::DEFAULT_PERIOD - (self.carry + self.elapsed)).max(0.0);
-        wait_ms_until(remaining)
+        wait_ms_until(self.remaining())
+    }
+
+    /// Returns the seconds until a period is due, `0` once one is.
+    pub fn remaining(&self) -> f64 {
+        (Rdft::DEFAULT_PERIOD - (self.carry + self.elapsed)).max(0.0)
     }
 
     pub fn reset(&mut self) {
@@ -103,5 +107,55 @@ mod tests {
         assert_eq!(cadence.wait_ms(), 0);
         assert!(cadence.advance(dt).is_some());
         assert!(cadence.wait_ms() >= 10);
+    }
+
+    /// The frames of `steps` that draw, as `true`.
+    fn draws(steps: impl Iterator<Item = f64>) -> Vec<bool> {
+        let mut cadence = Cadence::default();
+        steps.map(|dt| cadence.advance(dt).is_some()).collect()
+    }
+
+    #[test]
+    fn a_page_that_asks_on_the_first_frame_when_due_draws_on_each_request() {
+        for hz in [60.0, 75.0, 120.0, 144.0, 240.0] {
+            let frame = 1.0 / hz;
+            // The first request, at 0, starts the clock and learns when the first period is due.
+            let mut cadence = Cadence::default();
+            let (mut last, mut due_at) = (0.0, cadence.remaining());
+            let (mut requests, mut draws) = (0u32, 0u32);
+            for i in 1..=(hz as u32 * 10) {
+                let t = f64::from(i) * frame;
+                // The page passes the frames before the due time without asking; one of them would find nothing.
+                if t + 1e-5 < due_at {
+                    let mut early = cadence;
+                    assert!(early.advance(t - last).is_none(), "{hz} Hz, frame {i}");
+                    continue;
+                }
+                requests += 1;
+                let drew = cadence.advance(t - last).is_some();
+                assert!(drew, "{hz} Hz, frame {i}: a request when due draws");
+                draws += 1;
+                last = t;
+                due_at = t + cadence.remaining();
+            }
+            assert_eq!(requests, draws);
+            assert!(
+                (499..=501).contains(&draws),
+                "{hz} Hz: {draws} draws in 10 s"
+            );
+        }
+    }
+
+    #[test]
+    fn steps_of_the_display_draw_in_a_pattern_that_repeats() {
+        // At 60 Hz, five frames in six draw, the same five each time.
+        let even = draws(std::iter::repeat_n(1.0 / 60.0, 600));
+        assert_eq!(even.iter().filter(|&&d| d).count(), 500);
+        let first = even.get(..6).unwrap();
+        assert!(even.chunks(6).all(|six| six == first), "{even:?}");
+
+        // The same frames, each stepped by when a request came, up to a millisecond either side, lose that pattern.
+        let shaken = draws((0..600u32).map(|i| 1.0 / 60.0 + f64::from(i * 7 % 5) / 2000.0 - 0.001));
+        assert!(shaken.chunks(6).any(|six| six != first), "{shaken:?}");
     }
 }

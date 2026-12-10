@@ -123,6 +123,8 @@ if (!window.__ffplayxCanvasLoop) {
 
 	let emptyStreak = 0;
 	let idleTimer = 0;
+	// When the next draw of the visuals is due, by the clock of the animation frames, as the engine said: a frame before it would ask for nothing, so it passes without asking. 0 asks on the next frame.
+	let dueAt = 0;
 	let rafId = 0;
 	let fetching = false;
 	let wokenWhileFetching = false;
@@ -612,6 +614,7 @@ if (!window.__ffplayxCanvasLoop) {
 
 	const wakeLoop = () => {
 		emptyStreak = 0;
+		dueAt = 0;
 		// A second rAF chain would double the polling until the page reloads.
 		if (fetching) {
 			wokenWhileFetching = true;
@@ -659,8 +662,13 @@ if (!window.__ffplayxCanvasLoop) {
 	document.addEventListener("pointerup", wakeLoop, { passive: true });
 	document.addEventListener("keydown", wakeLoop, { passive: true });
 
-	const drawLoop = async () => {
+	// Only requestAnimationFrame calls it, with the time of the frame, which ticks with the display; the engine steps the visuals by it, rather than by when each request reaches it.
+	const drawLoop = async (frameTime) => {
 		rafId = 0;
+		if (dueAt && frameTime + 0.01 < dueAt) {
+			rafId = requestAnimationFrame(drawLoop);
+			return;
+		}
 		const stage = document.querySelector(".stage");
 		const pic = document.getElementById("ffplayx-picture");
 		if (!stage || !pic) {
@@ -695,7 +703,7 @@ if (!window.__ffplayxCanvasLoop) {
 		let park = false;
 		fetching = true;
 		try {
-			const url = `/ffplayx/frame?w=${w}&h=${h}&sh=${sh}&video=${showVideo ? 1 : 0}&yuv=${preferYuv}&vseq=${lastVideoSeq}`;
+			const url = `/ffplayx/frame?w=${w}&h=${h}&sh=${sh}&video=${showVideo ? 1 : 0}&yuv=${preferYuv}&vseq=${lastVideoSeq}&t=${frameTime}`;
 			const tFetch = performance.now();
 			const resp = await fetch(url);
 			const fetchMs = performance.now() - tFetch;
@@ -703,11 +711,14 @@ if (!window.__ffplayxCanvasLoop) {
 			drawStats.fetchMsSum += fetchMs;
 			if (fetchMs > drawStats.fetchMsMax) drawStats.fetchMsMax = fetchMs;
 			nextMs = Number(resp.headers.get("X-Next-Ms")) || 0;
+			const due = Number(resp.headers.get("X-Due-Ms") ?? Number.NaN);
+			dueAt = Number.isFinite(due) ? frameTime + due : 0;
 			if (resp.status === 200) {
 				const buf = await resp.arrayBuffer();
 				const bytes = new Uint8Array(buf);
 				if (bytes.length === 0 || bytes[0] === K.frameIdle) {
 					park = true;
+					dueAt = 0;
 					return;
 				}
 				emptyStreak = 0;
@@ -1108,6 +1119,7 @@ if (!window.__ffplayxCanvasLoop) {
 			}
 		} catch (_) {
 			emptyStreak = Math.min(emptyStreak + 1, 16);
+			dueAt = 0;
 		} finally {
 			fetching = false;
 			if (wokenWhileFetching) {
@@ -1115,6 +1127,7 @@ if (!window.__ffplayxCanvasLoop) {
 				park = false;
 				emptyStreak = 0;
 				nextMs = 0;
+				dueAt = 0;
 			}
 			if (!park) {
 				scheduleNext(emptyStreak >= 8 ? Math.max(nextMs, 50) : nextMs);

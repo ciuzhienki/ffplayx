@@ -104,8 +104,9 @@
 		if (draw?.since) {
 			const span = Math.max(1, now - draw.since) / 1000;
 			out.push(
+				`requests=${(draw.fetches / span).toFixed(1)}`,
 				`draws=${(draw.draws / span).toFixed(1)}`,
-				`empty=${draw.s204}`,
+				`empty=${(draw.s204 / span).toFixed(1)}`,
 				`fetch=${(draw.fetches ? draw.fetchMsSum / draw.fetches : 0).toFixed(2)}`,
 				`fetchMax=${draw.fetchMsMax.toFixed(1)}`,
 				`paint=${(draw.draws ? draw.paintMsSum / draw.draws : 0).toFixed(2)}`,

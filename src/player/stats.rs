@@ -36,8 +36,14 @@ impl Player {
 
         let mut visuals = self.visual_lines();
         if let Some(draws) = number("draws") {
+            // Each request should draw: those that find nothing to draw are told apart, as they cost a trip to the engine for nothing.
             visuals.push(format!(
-                "{draws:.1} draws/s, fetch {} ms (max {}), paint {} ms (max {}), {} KB/s, {}",
+                "{} requests/s, {draws:.1} draws/s, {} empty/s",
+                page.get("requests").unwrap_or(&"0"),
+                page.get("empty").unwrap_or(&"0"),
+            ));
+            visuals.push(format!(
+                "fetch {} ms (max {}), paint {} ms (max {}), {} KB/s, {}",
                 page.get("fetch").unwrap_or(&"0"),
                 page.get("fetchMax").unwrap_or(&"0"),
                 page.get("paint").unwrap_or(&"0"),

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::engine::payload::{FRAME_KIND_VIDEO, LAYER_MODE_BARS_OPAQUE, LAYER_MODE_RECTS};
@@ -13,6 +13,7 @@ const QUERY: FrameQuery = FrameQuery {
     show_video: false,
     prefer_yuv: true,
     last_video_seq: 0,
+    page_ms: None,
 };
 
 /// Records the settings that the host passes on.
@@ -214,4 +215,53 @@ fn paused_layers_clear_once_and_restart_clears_again() {
         ..QUERY
     };
     assert!(host.next_payload(hidden, false, &tap).0.is_some());
+}
+
+#[test]
+fn draws_step_by_the_clock_of_the_page_where_it_says() {
+    let start = Instant::now();
+    let later = start + Duration::from_millis(17);
+    assert_eq!(Tick::Page(1016.5).since(Tick::Page(1000.0)), Some(0.0165));
+    assert_eq!(
+        Tick::Arrival(later).since(Tick::Arrival(start)),
+        Some(0.017)
+    );
+    // A frame of the same time, or a switch of clocks, does not step.
+    assert_eq!(Tick::Page(1000.0).since(Tick::Page(1000.0)), None);
+    assert_eq!(Tick::Page(1000.0).since(Tick::Arrival(start)), None);
+    assert_eq!(Tick::Arrival(later).since(Tick::Page(1000.0)), None);
+}
+
+/// Records the seconds that each draw advances.
+struct Steps(Arc<Mutex<Vec<f64>>>);
+
+impl Visualizer for Steps {
+    fn window_len(&self, width: u32, _height: u32, _sample_rate: f32) -> usize {
+        width as usize
+    }
+
+    fn draw(&mut self, _samples: Samples<'_>, elapsed: f64, _frame: &mut Frame) {
+        self.0.lock().unwrap().push(elapsed);
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn the_page_clock_steps_the_draws_however_soon_the_requests_come() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    host.set_layer("steps", 0, Box::new(Steps(steps.clone())));
+    // Requests that come at once, for animation frames a period apart, each draw a period on.
+    for ms in [1000.0, 1020.0, 1040.0, 1060.0] {
+        let query = FrameQuery {
+            page_ms: Some(ms),
+            ..QUERY
+        };
+        host.next_payload(query, true, &tap);
+    }
+    let steps = steps.lock().unwrap().clone();
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(steps.iter().all(|s| (s - 0.02).abs() < 1e-9), "{steps:?}");
 }
