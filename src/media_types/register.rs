@@ -7,6 +7,23 @@ const PROG_ID: &str = "FFplayx.File";
 const CAPABILITIES: &str = r"Software\ciuzhienki\FFplayx\Capabilities";
 const ROOT: &str = r"HKEY_CURRENT_USER\Software";
 
+/// The `<summary>` of the AppStream file, which the MSI of `ffplayx-packaging` writes as the description of the player in Default apps too, as XML reads it: each run of white space as one space, and its entities as the characters they stand for.
+fn summary() -> String {
+    let xml = include_str!("../../packaging/org.ciuzhienki.ffplayx.metainfo.xml");
+    let text = xml
+        .split_once("<summary>")
+        .and_then(|(_, rest)| rest.split_once("</summary>"))
+        .map_or("", |(summary, _)| summary);
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 /// A string of a `.reg` file, in quotes, whose backslashes and quotes are escaped.
 fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', r"\\").replace('"', "\\\""))
@@ -68,7 +85,10 @@ fn registry(exe: &str, add: bool) -> String {
         key(
             &mut text,
             CAPABILITIES,
-            &[("ApplicationName", quoted(NAME))],
+            &[
+                ("ApplicationName", quoted(NAME)),
+                ("ApplicationDescription", quoted(&summary())),
+            ],
         );
         key(
             &mut text,
@@ -181,6 +201,14 @@ mod tests {
             "[HKEY_CURRENT_USER\\Software\\RegisteredApplications]\n\"FFplayx\"=\"Software\\\\ciuzhienki\\\\FFplayx\\\\Capabilities\"\n"
         ));
         assert!(!text.contains("[-"));
+    }
+
+    #[test]
+    fn registering_describes_the_player_by_the_summary_of_its_appstream_file() {
+        assert_eq!(summary(), "Media player with live spectrograms");
+        assert!(registry(EXE, true).contains(
+            "\"ApplicationName\"=\"FFplayx\"\n\"ApplicationDescription\"=\"Media player with live spectrograms\"\n"
+        ));
     }
 
     #[test]
