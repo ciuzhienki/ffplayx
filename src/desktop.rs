@@ -334,6 +334,7 @@ fn parse_frame_query(query: &str) -> FrameQuery {
         prefer_yuv: false,
         last_video_seq: 0,
         page_ms: None,
+        frame_ms: None,
     };
     for part in query.split('&') {
         let Some((k, v)) = part.split_once('=') else {
@@ -347,6 +348,7 @@ fn parse_frame_query(query: &str) -> FrameQuery {
             "yuv" => out.prefer_yuv = v == "1",
             "vseq" => out.last_video_seq = v.parse().unwrap_or(0),
             "t" => out.page_ms = v.parse().ok().filter(|ms: &f64| ms.is_finite()),
+            "fi" => out.frame_ms = v.parse().ok().filter(|ms: &f64| ms.is_finite()),
             _ => {}
         }
     }
@@ -359,8 +361,9 @@ mod tests {
 
     #[test]
     fn the_page_asks_for_frames_and_previews_in_its_query() {
-        let query =
-            parse_frame_query("w=640&h=360&sh=1440&video=1&yuv=0&vseq=7&t=1234.5&junk&x=1&w2=3");
+        let query = parse_frame_query(
+            "w=640&h=360&sh=1440&video=1&yuv=0&vseq=7&t=1234.5&fi=6.944&junk&x=1&w2=3",
+        );
         assert_eq!(
             (query.width, query.height, query.screen_height),
             (640, 360, 1440)
@@ -368,6 +371,7 @@ mod tests {
         assert!(query.show_video && !query.prefer_yuv);
         assert_eq!(query.last_video_seq, 7);
         assert_eq!(query.page_ms, Some(1234.5));
+        assert_eq!(query.frame_ms, Some(6.944));
         let empty = parse_frame_query("w=wide&video=yes&t=NaN");
         assert!(empty.width == 0 && !empty.show_video && empty.page_ms.is_none());
 

@@ -1,36 +1,25 @@
 //! How a draw that comes late catches up, the same on both targets.
 
-use super::Rdft;
-
-/// The most steps one draw takes, as [`Rdft`] draws at most as many columns at once.
+/// The most steps one draw takes, as [`Rdft`](super::Rdft) draws at most as many columns at once.
 const MAX_STEPS: usize = 4;
 
-/// Splits the time since the previous draw into steps of one column period, each with the audio of its own time: after a stall, a spectrogram then gets columns that differ, rather than several drawn from the newest audio.
+/// Splits a draw of several columns, as after a stall, into one step a column, each with the audio of its own time: a spectrogram then gets columns that differ, rather than several drawn from the newest audio.
 ///
-/// A draw reads [`CatchUp::read_len`] samples and calls the visualizers once for each of [`CatchUp::steps`].
+/// A draw reads [`CatchUp::read_len`] samples and calls the visualizers once for each of [`CatchUp::steps`], with the period of a column, which the visualizers take as theirs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CatchUp {
     steps: usize,
     period: f64,
     period_samples: usize,
-    elapsed: f64,
 }
 
 impl CatchUp {
-    pub fn new(elapsed: f64, sample_rate: f32) -> Self {
-        let period = Rdft::DEFAULT_PERIOD;
-        let elapsed = elapsed.max(0.0);
-        // Below two periods the draw takes one step, so that a frame a little late, such as one at 30 Hz, reads one window as usual.
-        let steps = if elapsed >= period * 1.9 {
-            ((elapsed / period).floor() as usize).clamp(1, MAX_STEPS)
-        } else {
-            1
-        };
+    /// Plans `columns` columns of `period` seconds, at most four, from audio at `sample_rate`.
+    pub fn new(columns: u32, period: f64, sample_rate: f32) -> Self {
         Self {
-            steps,
+            steps: (columns as usize).clamp(1, MAX_STEPS),
             period,
             period_samples: (f64::from(sample_rate) * period).round() as usize,
-            elapsed,
         }
     }
 
@@ -39,22 +28,16 @@ impl CatchUp {
         longest + (self.steps - 1) * self.period_samples
     }
 
-    /// Returns, oldest first, for each step the end of its window in the `len` samples read, and the seconds it advances; the steps add up to the elapsed time.
+    /// Returns, oldest first, for each step the end of its window in the `len` samples read, and the seconds it advances: one period each.
     pub fn steps(&self, len: usize) -> impl Iterator<Item = (usize, f64)> + use<> {
         let Self {
             steps,
             period,
             period_samples,
-            elapsed,
         } = *self;
         (0..steps).map(move |i| {
             let later = steps - 1 - i;
-            let advance = if later == 0 {
-                (elapsed - (steps - 1) as f64 * period).max(0.0)
-            } else {
-                period
-            };
-            (len.saturating_sub(later * period_samples), advance)
+            (len.saturating_sub(later * period_samples), period)
         })
     }
 }
@@ -64,29 +47,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_frame_on_time_takes_one_step_of_the_newest_audio() {
-        let plan = CatchUp::new(1.0 / 60.0, 48_000.0);
+    fn a_column_takes_one_step_of_the_newest_audio() {
+        let plan = CatchUp::new(1, 1.0 / 60.0, 48_000.0);
         assert_eq!(plan.read_len(2048), 2048);
         assert_eq!(plan.steps(2048).collect::<Vec<_>>(), [(2048, 1.0 / 60.0)]);
     }
 
     #[test]
-    fn a_late_frame_steps_through_older_audio() {
-        let plan = CatchUp::new(0.065, 48_000.0);
+    fn several_columns_step_through_older_audio() {
+        let plan = CatchUp::new(3, 0.02, 48_000.0);
         // Three periods of 960 samples: two of them before the newest window.
         assert_eq!(plan.read_len(2048), 2048 + 2 * 960);
         let steps: Vec<_> = plan.steps(2048 + 2 * 960).collect();
-        assert_eq!(steps.len(), 3);
-        assert_eq!(steps[0].0, 2048);
-        assert_eq!(steps[1].0, 2048 + 960);
-        assert_eq!(steps[2].0, 2048 + 2 * 960);
-        let total: f64 = steps.iter().map(|&(_, advance)| advance).sum();
-        assert!((total - 0.065).abs() < 1e-12);
+        assert_eq!(
+            steps,
+            [(2048, 0.02), (2048 + 960, 0.02), (2048 + 2 * 960, 0.02)]
+        );
     }
 
     #[test]
     fn a_long_stall_takes_at_most_four_steps() {
-        let plan = CatchUp::new(1.0, 44_100.0);
+        let plan = CatchUp::new(50, 0.02, 44_100.0);
         assert_eq!(plan.steps(10_000).count(), MAX_STEPS);
+        assert_eq!(CatchUp::new(0, 0.02, 44_100.0).steps(10).count(), 1);
     }
 }

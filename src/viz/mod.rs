@@ -12,7 +12,7 @@ mod spectrum;
 pub use bars::Bars;
 pub use catch_up::CatchUp;
 pub use frame::{Frame, Rect, brightness_to_alpha};
-pub use pacing::{Cadence, wait_ms_until};
+pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
 pub use rdft::Rdft;
 pub use spectrum::Scale;
 
@@ -46,6 +46,8 @@ pub struct DrawStats {
     /// Each layer, bottom first.
     pub layers: Vec<LayerStats>,
     pub draw_ms: f64,
+    /// The seconds of a column, and how many display frames it spans once locked to them.
+    pub column: (f64, Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,9 @@ pub trait Visualizer {
 
     /// Updates the sample rate the spectrum is drawn for, if supported; `None` uses the rate of the samples.
     fn set_reference_rate(&mut self, _rate: Option<f32>) {}
+
+    /// Sets the seconds of a column, or of a step of bars, as [`Cadence`] gives it once it knows the display; until then, 20 ms.
+    fn set_period(&mut self, _period: f64) {}
 
     /// Advances a bar visualizer without writing an RGBA [`Frame`] and fills `out` with the current lit bars. Returns `Some(true)` if the bars changed, `Some(false)` if unchanged, or `None` for pixel-based visualizers.
     fn draw_bars(

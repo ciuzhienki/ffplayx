@@ -9,19 +9,24 @@ fn ready(p: Player) -> bool {
     p.loaded_entry.peek().is_some() && !*p.loading.peek()
 }
 
-/// Asks the engine for a frame, as the page does on each animation frame, so that it draws its layers.
-fn draw(p: Player) {
+/// Asks the engine for a frame of visuals, as the page does on an animation frame, with the frame of the display that it estimates, if any.
+fn draw_with(p: Player, frame_ms: Option<f64>) {
     if let Some(engine) = p.engine.peek().as_ref() {
         engine.next_frame(FrameQuery {
             width: 320,
             height: 180,
             screen_height: 1080,
-            show_video: true,
+            show_video: false,
             prefer_yuv: false,
             last_video_seq: 0,
             page_ms: None,
+            frame_ms,
         });
     }
+}
+
+fn draw(p: Player) {
+    draw_with(p, None);
 }
 
 /// The lines of the section of the statistics titled `title`.
@@ -56,6 +61,20 @@ fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
         lines.iter().any(|l| l.starts_with("spectrogram: "))
             && lines.iter().any(|l| l.starts_with("bars (linear): "))
             && lines.iter().any(|l| l.starts_with("spectrum of "))
+            && lines
+                .iter()
+                .any(|l| l == "a column every 20.0 ms, until the frame of the display is known")
+    });
+    // Once the page knows a 144 Hz display, a column spans three of its frames.
+    h.act(|p| draw_with(p, Some(1000.0 / 144.0)));
+    h.act(|p| {
+        let lines = section(p, "Visuals");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "a column every 3 frames of the display, 20.8 ms"),
+            "{lines:?}"
+        );
     });
     h.act(|p| p.click_visual(Visual::Bars));
     h.act(|p| assert_eq!(p.visuals.peek().bars_scale, Scale::Log));

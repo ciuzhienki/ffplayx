@@ -14,6 +14,7 @@ const QUERY: FrameQuery = FrameQuery {
     prefer_yuv: true,
     last_video_seq: 0,
     page_ms: None,
+    frame_ms: None,
 };
 
 /// Records the settings that the host passes on.
@@ -264,4 +265,39 @@ fn the_page_clock_steps_the_draws_however_soon_the_requests_come() {
     let steps = steps.lock().unwrap().clone();
     assert_eq!(steps.len(), 3, "{steps:?}");
     assert!(steps.iter().all(|s| (s - 0.02).abs() < 1e-9), "{steps:?}");
+}
+
+#[test]
+fn columns_lock_to_the_frame_of_the_display_for_every_layer() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    let first = Arc::new(Mutex::new(Vec::new()));
+    host.set_layer("first", 0, Box::new(Steps(first.clone())));
+    let frame = 1000.0 / 60.0;
+    let ask = |i: u32| {
+        let query = FrameQuery {
+            page_ms: Some(1000.0 + f64::from(i) * frame),
+            frame_ms: Some(frame),
+            ..QUERY
+        };
+        host.next_payload(query, true, &tap);
+    };
+    for i in 0..4 {
+        ask(i);
+    }
+    // A layer added later takes the period too.
+    let later = Arc::new(Mutex::new(Vec::new()));
+    host.set_layer("later", 1, Box::new(Steps(later.clone())));
+    for i in 4..8 {
+        ask(i);
+    }
+    let period = frame / 1000.0;
+    let first = first.lock().unwrap().clone();
+    let later = later.lock().unwrap().clone();
+    assert!(first.len() >= 5, "a column each frame: {first:?}");
+    assert!(!later.is_empty(), "{later:?}");
+    for step in first.iter().chain(&later) {
+        assert!((step - period).abs() < 1e-9, "{first:?} {later:?}");
+    }
+    assert_eq!(host.column(), (period, Some(1)));
 }

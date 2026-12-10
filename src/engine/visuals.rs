@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::viz::{
-    BarSlice, Cadence, CatchUp, Frame, LayerStats, Samples, Visualizer, wait_ms_until,
+    BarSlice, Cadence, CatchUp, Frame, LayerStats, Rdft, Samples, Visualizer, wait_ms_until,
 };
 
 use super::audio::SampleTap;
 
 mod tick;
 use super::payload::{FRAME_KIND_VISUALS, pack_bars_layer, pack_rects_layer};
+pub use tick::FrameQuery;
 use tick::Tick;
 
 #[derive(Default)]
@@ -80,18 +81,6 @@ struct LayersState {
     audio_end: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct FrameQuery {
-    pub width: u32,
-    pub height: u32,
-    pub screen_height: u32,
-    pub show_video: bool,
-    pub prefer_yuv: bool,
-    pub last_video_seq: u64,
-    /// The time of the animation frame that asks, in milliseconds of the page's clock, or `None` where the page does not say.
-    pub page_ms: Option<f64>,
-}
-
 /// Shared visual renderer and video frame store between the decoder and the asset handler.
 pub(crate) struct VisualHost {
     origin: Instant,
@@ -128,6 +117,15 @@ impl VisualHost {
     }
 
     /// Returns the most recent screen height reported by the monitor or webview, in CSS pixels.
+    /// The seconds of a column, and how many display frames it spans once locked to them.
+    pub(crate) fn column(&self) -> (f64, Option<u32>) {
+        self.layers
+            .lock()
+            .map_or((Rdft::DEFAULT_PERIOD, None), |s| {
+                (s.cadence.period(), s.cadence.frames())
+            })
+    }
+
     /// Milliseconds from the last request for visuals until the next period is due, by the clock that it gave, or `None` for video and while nothing plays.
     pub(crate) fn due_ms(&self) -> Option<f64> {
         let due = self.due_us.load(Ordering::Relaxed);
@@ -223,6 +221,7 @@ impl VisualHost {
         let Ok(mut state) = self.layers.lock() else {
             return;
         };
+        visualizer.set_period(state.cadence.period());
         let layer = Layer {
             key: key.to_string(),
             order,
@@ -343,6 +342,12 @@ impl VisualHost {
             0.0
         };
 
+        if state.cadence.lock(query.frame_ms.map(|ms| ms / 1000.0)) {
+            let period = state.cadence.period();
+            for layer in &mut state.layers {
+                layer.visualizer.set_period(period);
+            }
+        }
         let mut restarted = false;
         for layer in &mut state.layers {
             restarted |= layer.fit(width, height);
@@ -355,7 +360,7 @@ impl VisualHost {
             && !state.layers.is_empty()
             && width > 0
             && height > 0
-            && let Some(step_elapsed) = state.cadence.advance(elapsed)
+            && let Some(columns) = state.cadence.advance(elapsed)
         {
             let sample_rate = tap.sample_rate();
             let lens: Vec<usize> = state
@@ -364,7 +369,7 @@ impl VisualHost {
                 .map(|l| l.visualizer.window_len(l.width, l.height, sample_rate))
                 .collect();
             let longest = lens.iter().copied().max().unwrap_or(0);
-            let plan = CatchUp::new(step_elapsed, sample_rate);
+            let plan = CatchUp::new(columns, state.cadence.period(), sample_rate);
             let mut left = std::mem::take(&mut state.left);
             let mut right = std::mem::take(&mut state.right);
             let end = tap.end_at(arrived).max(state.audio_end);

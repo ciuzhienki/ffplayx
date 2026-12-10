@@ -1,5 +1,6 @@
 //! The spectrum analysis behind `ffplay -showmode rdft`, shared by every visual built on it, and the mapping of its bins to rows or bars on a linear or logarithmic axis.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use realfft::num_complex::Complex;
@@ -90,6 +91,20 @@ impl Analyzer {
         let len = self.window_len(height, samples.sample_rate);
         // The FFplay weight, with magnitudes scaled from this window length to FFplay.
         let w = 1.0 / (nb_freq as f64).sqrt() * (2 * nb_freq) as f64 / len as f64;
+        let key = Key {
+            len,
+            bins,
+            w: w.to_bits(),
+        };
+        let tails = [tail(samples.left, len), tail(samples.right, len)];
+        if LAST.with_borrow(|last| last.matches(key, tails)) {
+            LAST.with_borrow(|last| {
+                for (mine, theirs) in self.levels.iter_mut().zip(&last.levels) {
+                    mine.clone_from(theirs);
+                }
+            });
+            return &self.levels;
+        }
         for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
             self.transform(ch, channel, len);
             let (Some(spectrum), Some(levels)) = (self.spectra.get(ch), self.levels.get_mut(ch))
@@ -101,6 +116,7 @@ impl Analyzer {
             // Bins above the input's `Nyquist` frequency stay dark.
             levels.resize(bins, 0);
         }
+        LAST.with_borrow_mut(|last| last.keep(key, tails, &self.levels));
         &self.levels
     }
 
@@ -129,9 +145,7 @@ impl Analyzer {
     fn transform(&mut self, ch: usize, samples: &[f32], len: usize) {
         let fft = self.plan(len);
         // Zero-pad at the front when the caller has fewer samples than the window.
-        let tail = samples
-            .get(samples.len().saturating_sub(len)..)
-            .unwrap_or_default();
+        let tail = tail(samples, len);
         let padded =
             std::iter::repeat_n(0.0, len.saturating_sub(tail.len())).chain(tail.iter().copied());
         for ((value, &weight), sample) in self.input.iter_mut().zip(&self.weights).zip(padded) {
@@ -147,6 +161,50 @@ impl Analyzer {
         {
             debug_assert!(false, "rdft buffers come from the same plan");
             spectrum.fill(Default::default());
+        }
+    }
+}
+
+/// The newest `len` samples of `samples`, or all of them where there are fewer, which the window pads in front.
+fn tail(samples: &[f32], len: usize) -> &[f32] {
+    samples
+        .get(samples.len().saturating_sub(len)..)
+        .unwrap_or_default()
+}
+
+thread_local! {
+    /// The last analysis on this thread. The visuals draw their layers one after another on one thread, from the same samples, so that a layer whose window matches the one before takes its levels, rather than a second analysis of the same audio.
+    static LAST: RefCell<Last> = RefCell::new(Last::default());
+}
+
+/// What levels depend on besides the samples: the window, the bins shown, and the weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    len: usize,
+    bins: usize,
+    w: u64,
+}
+
+#[derive(Debug, Default)]
+struct Last {
+    key: Option<Key>,
+    tails: [Vec<f32>; 2],
+    levels: [Vec<u8>; 2],
+}
+
+impl Last {
+    fn matches(&self, key: Key, tails: [&[f32]; 2]) -> bool {
+        self.key == Some(key) && self.tails[0] == tails[0] && self.tails[1] == tails[1]
+    }
+
+    fn keep(&mut self, key: Key, tails: [&[f32]; 2], levels: &[Vec<u8>; 2]) {
+        self.key = Some(key);
+        for (kept, tail) in self.tails.iter_mut().zip(tails) {
+            kept.clear();
+            kept.extend_from_slice(tail);
+        }
+        for (kept, level) in self.levels.iter_mut().zip(levels) {
+            kept.clone_from(level);
         }
     }
 }
@@ -245,6 +303,69 @@ impl Bands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn forget() {
+        LAST.with_borrow_mut(|last| *last = Last::default());
+    }
+
+    fn tone(len: usize, step: f32) -> Vec<f32> {
+        (0..len).map(|i| (i as f32 * step).sin() * 0.5).collect()
+    }
+
+    /// The levels of `samples` from an analyzer with nothing to share, as a second analysis would give them.
+    fn alone(reference: Option<u32>, samples: Samples<'_>, height: u32) -> [Vec<u8>; 2] {
+        forget();
+        let mut analyzer = Analyzer::new();
+        analyzer.set_reference_height(reference);
+        analyzer.analyze(samples, height).clone()
+    }
+
+    #[test]
+    fn a_second_layer_of_the_same_window_takes_the_same_levels() {
+        let rate = 48_000.0;
+        let (left, right) = (tone(4096, 0.05), tone(4096, 0.11));
+        let samples = Samples {
+            left: &left,
+            right: &right,
+            sample_rate: rate,
+        };
+        forget();
+        let (mut first, mut second) = (Analyzer::new(), Analyzer::new());
+        first.analyze(samples, 300);
+        let shared = second.analyze(samples, 300).clone();
+        assert!(LAST.with_borrow(|last| last.key.is_some()));
+        assert_eq!(shared, alone(None, samples, 300));
+
+        // Another reference height shows other bins, and analyzes on its own.
+        forget();
+        let mut wide = Analyzer::new();
+        wide.set_reference_height(Some(1080));
+        wide.analyze(samples, 300);
+        let mut narrow = Analyzer::new();
+        narrow.set_reference_height(Some(720));
+        let own = narrow.analyze(samples, 300).clone();
+        assert_eq!(own, alone(Some(720), samples, 300));
+        assert_ne!(own[0].len(), alone(Some(1080), samples, 300)[0].len());
+    }
+
+    #[test]
+    fn a_buffer_read_again_with_new_samples_is_analyzed_again() {
+        fn mono(b: &[f32]) -> Samples<'_> {
+            Samples {
+                left: b,
+                right: b,
+                sample_rate: 48_000.0,
+            }
+        }
+        forget();
+        let mut buffer = tone(2048, 0.05);
+        let mut analyzer = Analyzer::new();
+        let before = analyzer.analyze(mono(&buffer), 200).clone();
+        buffer.copy_from_slice(&tone(2048, 0.2));
+        let after = analyzer.analyze(mono(&buffer), 200).clone();
+        assert_ne!(before, after);
+        assert_eq!(after, alone(None, mono(&buffer), 200));
+    }
 
     #[test]
     fn levels_from_the_sum_of_squares_match_those_of_hypot() {

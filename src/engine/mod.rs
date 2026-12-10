@@ -282,6 +282,7 @@ impl Engine {
         crate::viz::DrawStats {
             sample_rate,
             layers: self.visuals.layer_stats(sample_rate),
+            column: self.visuals.column(),
             draw_ms: self.last_gen_us.load(Ordering::Relaxed) as f64 / 1000.0,
         }
     }

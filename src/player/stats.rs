@@ -266,6 +266,13 @@ impl Player {
             "spectrum of {:.0} Hz audio drawn for {reference}, last draw {:.2} ms",
             stats.sample_rate, stats.draw_ms
         ));
+        let (period, frames) = stats.column;
+        let ms = period * 1000.0;
+        lines.push(match frames {
+            Some(1) => format!("a column each frame of the display, {ms:.1} ms"),
+            Some(n) => format!("a column every {n} frames of the display, {ms:.1} ms"),
+            None => format!("a column every {ms:.1} ms, until the frame of the display is known"),
+        });
         lines
     }
 }

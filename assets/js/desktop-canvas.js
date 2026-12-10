@@ -125,6 +125,29 @@ if (!window.__ffplayxCanvasLoop) {
 	let idleTimer = 0;
 	// When the next draw of the visuals is due, by the clock of the animation frames, as the engine said: a frame before it would ask for nothing, so it passes without asking. 0 asks on the next frame.
 	let dueAt = 0;
+	// The time between animation frames, from which the page estimates the frame of the display, as FrameClock of src/viz/pacing.rs does: each gap lasts a whole number of frames, as many as it is long against one frame, the middle of the shortest gaps. The engine locks its columns to the frame once the page sends it, and a display whose refresh varies gives none.
+	const frameGaps = [];
+	let lastFrameTime = 0;
+	const frameEstimate = () => {
+		if (frameGaps.length < 8) return 0;
+		const shortest = Math.min(...frameGaps);
+		const single = frameGaps
+			.filter((gap) => gap <= shortest * 1.5)
+			.sort((a, b) => a - b);
+		const unit = single[Math.floor(single.length / 2)] ?? shortest;
+		let time = 0;
+		let frames = 0;
+		let whole = 0;
+		for (const gap of frameGaps) {
+			const n = Math.round(gap / unit);
+			if (n >= 1 && n <= 8 && Math.abs(gap / unit - n) <= 0.25) {
+				time += gap;
+				frames += n;
+				whole++;
+			}
+		}
+		return whole * 4 >= frameGaps.length * 3 ? time / frames : 0;
+	};
 	let rafId = 0;
 	let fetching = false;
 	let wokenWhileFetching = false;
@@ -665,6 +688,12 @@ if (!window.__ffplayxCanvasLoop) {
 	// Only requestAnimationFrame calls it, with the time of the frame, which ticks with the display; the engine steps the visuals by it, rather than by when each request reaches it.
 	const drawLoop = async (frameTime) => {
 		rafId = 0;
+		const gap = frameTime - lastFrameTime;
+		lastFrameTime = frameTime;
+		if (gap >= 2 && gap <= 100) {
+			frameGaps.push(gap);
+			if (frameGaps.length > 32) frameGaps.shift();
+		}
 		if (dueAt && frameTime + 0.01 < dueAt) {
 			rafId = requestAnimationFrame(drawLoop);
 			return;
@@ -702,8 +731,9 @@ if (!window.__ffplayxCanvasLoop) {
 		let nextMs = 0;
 		let park = false;
 		fetching = true;
+		const frameMs = frameEstimate();
 		try {
-			const url = `/ffplayx/frame?w=${w}&h=${h}&sh=${sh}&video=${showVideo ? 1 : 0}&yuv=${preferYuv}&vseq=${lastVideoSeq}&t=${frameTime}`;
+			const url = `/ffplayx/frame?w=${w}&h=${h}&sh=${sh}&video=${showVideo ? 1 : 0}&yuv=${preferYuv}&vseq=${lastVideoSeq}&t=${frameTime}${frameMs ? `&fi=${frameMs.toFixed(3)}` : ""}`;
 			const tFetch = performance.now();
 			const resp = await fetch(url);
 			const fetchMs = performance.now() - tFetch;

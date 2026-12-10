@@ -6,10 +6,35 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlVideoElement, Window};
 
-/// Drawing interval while the page is hidden, which matches the 20 ms columns of FFplay.
+/// Drawing interval while the page is hidden, which matches the 20 ms columns of FFplay, as its estimate of the frame then locks to.
 const BACKGROUND_INTERVAL_MS: i32 = 20;
 
 pub(super) type FrameCallback = Closure<dyn FnMut()>;
+
+/// How the next call comes: on the next frame of the video, or for the visuals after waiting the milliseconds given, from the window that shows them.
+pub(super) enum NextPlan {
+    VideoFrame(HtmlVideoElement, Option<Window>),
+    Visuals(Option<Window>, u32),
+}
+
+impl super::State {
+    /// Returns how to schedule the next call, or `None` to wait for an event while paused.
+    pub(super) fn next_schedule(&self) -> Option<NextPlan> {
+        if self.media.paused() || self.media.ended() {
+            return None;
+        }
+        let preferred = self.mix_window();
+        if !self.layers.is_empty() {
+            return Some(NextPlan::Visuals(preferred, self.cadence.wait_ms()));
+        }
+        let video = self.mix.as_ref()?.picture.clone()?;
+        Some(NextPlan::VideoFrame(video, preferred))
+    }
+
+    pub(super) fn mix_window(&self) -> Option<Window> {
+        self.mix.as_ref().and_then(|m| m.window.clone())
+    }
+}
 
 pub(super) enum Pending {
     Frame(Window, i32),

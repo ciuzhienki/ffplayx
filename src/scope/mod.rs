@@ -4,18 +4,18 @@
 
 mod layer;
 mod schedule;
+use schedule::NextPlan;
 mod tap;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::noted::OrNote;
-use crate::viz::{Cadence, CatchUp, DrawStats, Frame, LayerStats, Samples, Visualizer};
+use crate::viz::{Cadence, CatchUp, DrawStats, Frame, FrameClock, LayerStats, Samples, Visualizer};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     Event, EventTarget, HtmlCanvasElement, HtmlMediaElement, HtmlVideoElement, ResizeObserver,
-    Window,
 };
 
 use layer::{Blend, Layer, Mix, context_2d};
@@ -28,7 +28,7 @@ type EventListener = Closure<dyn FnMut(Event)>;
 ///
 /// Each visualizer is a layer with its own canvas, and all layers share one audio tap. The page stacks the canvases in layer order. The bottom layer is opaque; every layer above it turns each pixel's brightness into its opacity, so black is transparent and plain alpha compositing blends the stack much like `screen`, without a costly blend mode.
 ///
-/// Drawing follows the 20 ms period of the visualizers, or the frames of a picture alone, and stops while the media is paused, so a high-refresh display does not draw in vain.
+/// Drawing follows the columns of the visualizers, which lock to the frames of the display near the 20 ms of FFplay, or the frames of a picture alone, and stops while the media is paused, so a high-refresh display does not draw in vain.
 ///
 /// Create one per media element and keep it for the element's lifetime: the browser lets an element feed only one Web Audio graph, and dropping the scope silences the element.
 pub struct Scope {
@@ -51,6 +51,7 @@ impl Scope {
             right: Vec::new(),
             last_time: None,
             cadence: Cadence::default(),
+            clock: FrameClock::default(),
             mix: None,
             on_error: None,
             reported: Vec::new(),
@@ -165,9 +166,10 @@ impl Scope {
         key: &str,
         order: usize,
         canvas: HtmlCanvasElement,
-        visualizer: Box<dyn Visualizer>,
+        mut visualizer: Box<dyn Visualizer>,
     ) -> Result<(), JsValue> {
         let context = context_2d(&canvas)?;
+        visualizer.set_period(self.state.borrow().cadence.period());
         let layer = Layer {
             key: key.to_string(),
             order,
@@ -235,6 +237,7 @@ impl Scope {
                 })
                 .collect(),
             draw_ms: state.draw_ms,
+            column: (state.cadence.period(), state.cadence.frames()),
         }
     }
 
@@ -366,11 +369,6 @@ fn now() -> f64 {
         .map_or(0.0, |p| p.now())
 }
 
-enum NextPlan {
-    VideoFrame(HtmlVideoElement, Option<Window>),
-    Visuals(Option<Window>, u32),
-}
-
 struct State {
     tap: Tap,
     media: HtmlMediaElement,
@@ -379,6 +377,8 @@ struct State {
     right: Vec<f32>,
     last_time: Option<f64>,
     cadence: Cadence,
+    /// The frame of the display, from the time between ticks, which come on animation frames, which columns lock to.
+    clock: FrameClock,
     mix: Option<Mix>,
     on_error: Option<Box<dyn Fn(String)>>,
     /// The kinds of failure already reported, so a failure that repeats every frame is reported once.
@@ -398,6 +398,13 @@ impl State {
             self.cadence.reset();
             0.0
         };
+        self.clock.push(elapsed);
+        if self.cadence.lock(self.clock.frame()) {
+            let period = self.cadence.period();
+            for layer in &mut self.layers {
+                layer.visualizer.set_period(period);
+            }
+        }
         let mut restarted = false;
         for layer in &mut self.layers {
             restarted |= layer.fit();
@@ -406,10 +413,10 @@ impl State {
         if restarted {
             self.cadence.reset();
         }
-        // FFplay freezes the picture while paused; skip audio reads between 20 ms columns.
+        // FFplay freezes the picture while paused; skip audio reads between columns.
         if playing
             && !self.layers.is_empty()
-            && let Some(step_elapsed) = self.cadence.advance(elapsed)
+            && let Some(columns) = self.cadence.advance(elapsed)
         {
             let sample_rate = self.tap.sample_rate();
             let lens: Vec<usize> = self
@@ -421,7 +428,7 @@ impl State {
                 })
                 .collect();
             let longest = lens.iter().copied().max().unwrap_or(0);
-            let plan = CatchUp::new(step_elapsed, sample_rate);
+            let plan = CatchUp::new(columns, self.cadence.period(), sample_rate);
             self.tap
                 .read(plan.read_len(longest), &mut self.left, &mut self.right);
             for (end, advance) in plan.steps(self.left.len()) {
@@ -455,23 +462,6 @@ impl State {
             self.fail("draw picture-in-picture", &err);
         }
         self.draw_ms = crate::scope::now() - now;
-    }
-
-    /// Returns how to schedule the next call, or `None` to wait for an event while paused.
-    fn next_schedule(&self) -> Option<NextPlan> {
-        if self.media.paused() || self.media.ended() {
-            return None;
-        }
-        let preferred = self.mix_window();
-        if !self.layers.is_empty() {
-            return Some(NextPlan::Visuals(preferred, self.cadence.wait_ms()));
-        }
-        let video = self.mix.as_ref()?.picture.clone()?;
-        Some(NextPlan::VideoFrame(video, preferred))
-    }
-
-    fn mix_window(&self) -> Option<Window> {
-        self.mix.as_ref().and_then(|m| m.window.clone())
     }
 
     fn fail(&mut self, what: &'static str, err: &JsValue) {

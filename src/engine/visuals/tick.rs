@@ -1,4 +1,4 @@
-//! When the page asks for a draw, by which the visuals step.
+//! What the page asks for when it asks for a draw, and when it asks, by which the visuals step.
 
 use std::time::Instant;
 
@@ -20,4 +20,19 @@ impl Tick {
             _ => None,
         }
     }
+}
+
+/// What the page asks for on an animation frame.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameQuery {
+    pub width: u32,
+    pub height: u32,
+    pub screen_height: u32,
+    pub show_video: bool,
+    pub prefer_yuv: bool,
+    pub last_video_seq: u64,
+    /// The time of the animation frame that asks, in milliseconds of the page's clock, or `None` where the page does not say.
+    pub page_ms: Option<f64>,
+    /// The frame of the display in milliseconds, as the page estimates it, which columns lock to, or `None` while it has no steady one.
+    pub frame_ms: Option<f64>,
 }

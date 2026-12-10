@@ -252,6 +252,13 @@ impl Visualizer for Bars {
         self.analyzer.set_reference_rate(rate);
     }
 
+    fn set_period(&mut self, period: f64) {
+        if period > 0.0 {
+            self.period = period;
+            self.pending = 0.0;
+        }
+    }
+
     fn draw_bars(
         &mut self,
         width: u32,

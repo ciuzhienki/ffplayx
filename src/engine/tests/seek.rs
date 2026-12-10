@@ -11,6 +11,7 @@ const PICTURE: FrameQuery = FrameQuery {
     prefer_yuv: true,
     last_video_seq: 0,
     page_ms: None,
+    frame_ms: None,
 };
 
 /// Waits for `engine` to handle the commands sent to it.
