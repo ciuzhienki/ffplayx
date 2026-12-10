@@ -66,94 +66,104 @@ pub fn window_config() -> Config {
 pub fn use_frame_handler(player: Player) {
     use_asset_handler("ffplayx", move |request, responder| {
         let uri = request.uri();
-        let path = uri.path();
-        if path == "/ffplayx/frame" {
-            let query = parse_frame_query(uri.query().unwrap_or_default());
-            let (payload, idle, wait_ms) = match player.engine.peek().as_ref() {
-                Some(e) => {
-                    let (p, wait_ms) = e.next_frame(query);
-                    let idle = p.is_none() && !e.is_playing();
-                    (p, idle, wait_ms)
-                }
-                None => (None, true, 0),
-            };
-            let with_wait = |mut builder: dioxus::desktop::wry::http::response::Builder| {
-                if wait_ms > 0 {
-                    builder = builder.header("X-Next-Ms", wait_ms.to_string());
-                }
-                builder
-            };
-            let resp = match payload {
-                Some(bytes) => with_wait(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header("Content-Type", "application/octet-stream")
-                        .header("Cache-Control", "no-store"),
-                )
-                .body(bytes),
-                None if idle => Response::builder()
-                    .status(StatusCode::OK)
-                    .header("Content-Type", "application/octet-stream")
-                    .header("Cache-Control", "no-store")
-                    .body(vec![FRAME_KIND_IDLE]),
-                None => with_wait(
-                    Response::builder()
-                        .status(StatusCode::NO_CONTENT)
-                        .header("Cache-Control", "no-store"),
-                )
-                .body(Vec::new()),
-            };
-            respond(responder, resp);
-            return;
+        let query = uri.query().unwrap_or_default();
+        match uri.path() {
+            "/ffplayx/frame" => respond(responder, frame_response(player, query)),
+            "/ffplayx/preview" => {
+                let engine = player.engine.peek().clone();
+                let query = query.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    respond(responder, preview_response(engine.as_deref(), &query));
+                });
+            }
+            path => respond(responder, cover_response(player, path)),
         }
-        if path == "/ffplayx/preview" {
-            let (seq, seconds) = parse_preview_query(uri.query().unwrap_or_default());
-            let engine = player.engine.peek().clone();
-            tokio::task::spawn_blocking(move || {
-                let bmp = engine.and_then(|e| e.preview_bmp(seq, seconds));
-                let resp = match bmp {
-                    Some(bytes) => Response::builder()
-                        .status(StatusCode::OK)
-                        .header("Content-Type", "image/bmp")
-                        .header("Cache-Control", "no-store")
-                        .body(bytes),
-                    None => Response::builder()
-                        .status(StatusCode::NO_CONTENT)
-                        .header("Cache-Control", "no-store")
-                        .body(Vec::new()),
-                };
-                respond(responder, resp);
-            });
-            return;
-        }
-        if let Some(id_str) = path.strip_prefix("/ffplayx/cover/")
-            && let Ok(wanted) = id_str.parse::<u64>()
-            && let Ok(slot) = player.cover_data.peek().lock()
-            && let Some((id, mime, bytes)) = slot.as_ref()
-            && *id == wanted
-            && let Ok(resp) = Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", mime.as_str())
-                .header("Cache-Control", "no-store")
-                .body(bytes.clone())
-        {
-            responder.respond(resp);
-            return;
-        }
-        respond(
-            responder,
-            Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(Vec::new()),
-        );
     });
 }
 
+type Answer = Result<Response<Vec<u8>>, dioxus::desktop::wry::http::Error>;
+
+/// The next frame that the page draws: its payload, a single byte that says the engine idles, or nothing yet, with the milliseconds until the next one when the engine knows them.
+fn frame_response(player: Player, query: &str) -> Answer {
+    let query = parse_frame_query(query);
+    let (payload, idle, wait_ms) = match player.engine.peek().as_ref() {
+        Some(e) => {
+            let (p, wait_ms) = e.next_frame(query);
+            let idle = p.is_none() && !e.is_playing();
+            (p, idle, wait_ms)
+        }
+        None => (None, true, 0),
+    };
+    let with_wait = |mut builder: dioxus::desktop::wry::http::response::Builder| {
+        if wait_ms > 0 {
+            builder = builder.header("X-Next-Ms", wait_ms.to_string());
+        }
+        builder
+    };
+    match payload {
+        Some(bytes) => with_wait(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", "application/octet-stream")
+                .header("Cache-Control", "no-store"),
+        )
+        .body(bytes),
+        None if idle => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "application/octet-stream")
+            .header("Cache-Control", "no-store")
+            .body(vec![FRAME_KIND_IDLE]),
+        None => with_wait(
+            Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .header("Cache-Control", "no-store"),
+        )
+        .body(Vec::new()),
+    }
+}
+
+/// The picture at the time that the bar points at, as a BMP, or nothing where there is none.
+fn preview_response(engine: Option<&ffplayx::engine::Engine>, query: &str) -> Answer {
+    let (seq, seconds) = parse_preview_query(query);
+    match engine.and_then(|e| e.preview_bmp(seq, seconds)) {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "image/bmp")
+            .header("Cache-Control", "no-store")
+            .body(bytes),
+        None => Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("Cache-Control", "no-store")
+            .body(Vec::new()),
+    }
+}
+
+/// The cover of the entry whose id ends `path`, while it is the one shown; anything else is not found.
+fn cover_response(player: Player, path: &str) -> Answer {
+    let cover = path
+        .strip_prefix("/ffplayx/cover/")
+        .and_then(|id| id.parse::<u64>().ok())
+        .and_then(|wanted| {
+            let slot = player.cover_data.peek();
+            let slot = slot.lock().ok()?;
+            slot.as_ref()
+                .filter(|(id, _, _)| *id == wanted)
+                .map(|(_, mime, bytes)| (mime.clone(), bytes.clone()))
+        });
+    match cover {
+        Some((mime, bytes)) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime.as_str())
+            .header("Cache-Control", "no-store")
+            .body(bytes),
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Vec::new()),
+    }
+}
+
 /// Sends `resp`, or an empty error when it could not be built, so the page never waits.
-fn respond(
-    responder: dioxus::desktop::RequestAsyncResponder,
-    resp: Result<Response<Vec<u8>>, dioxus::desktop::wry::http::Error>,
-) {
+fn respond(responder: dioxus::desktop::RequestAsyncResponder, resp: Answer) {
     match resp {
         Ok(resp) => responder.respond(resp),
         Err(err) => {
@@ -355,6 +365,48 @@ mod tests {
 
         assert_eq!(parse_preview_query("seq=3&t=1500"), (3, 1.5));
         assert_eq!(parse_preview_query("t=soon&seq"), (0, 0.0));
+    }
+
+    #[test]
+    fn the_page_gets_frames_previews_and_the_cover_that_shows() {
+        use crate::player::tests::Harness;
+
+        let mut h = Harness::new();
+        // Before anything plays, the engine idles, and there is nothing else to show.
+        let idle = h.act(|p| frame_response(p, "w=64&h=48")).unwrap();
+        assert_eq!(idle.status(), StatusCode::OK);
+        assert_eq!(idle.body(), &[FRAME_KIND_IDLE]);
+        let none = preview_response(None, "seq=1&t=0").unwrap();
+        assert_eq!(none.status(), StatusCode::NO_CONTENT);
+        for path in ["/ffplayx/cover/1", "/ffplayx/cover/x", "/ffplayx/other"] {
+            let answer = h.act(|p| cover_response(p, path)).unwrap();
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+
+        let clip = h.media.clip("clip.mkv");
+        h.add(vec![clip]);
+        h.run_until("a picture to draw", |p| {
+            let answer = frame_response(p, "w=64&h=48&video=1").unwrap();
+            answer.status() == StatusCode::OK && answer.body().first() != Some(&FRAME_KIND_IDLE)
+        });
+        h.run_until("a preview of the clip", |p| {
+            let engine = p.engine.peek().clone();
+            let query = format!("seq={}&t=500", *p.active_seq.peek());
+            let answer = preview_response(engine.as_deref(), &query).unwrap();
+            answer.status() == StatusCode::OK
+                && answer.headers().get("Content-Type").unwrap() == "image/bmp"
+        });
+
+        let song = h.media.tagged_flac("song.flac");
+        h.act(|p| p.clear());
+        h.add(vec![song]);
+        h.run_until("the cover shows", |p| p.cover.peek().is_some());
+        let id = h.act(|p| p.cover_data.peek().lock().unwrap().as_ref().map(|c| c.0));
+        let path = format!("/ffplayx/cover/{}", id.unwrap());
+        let cover = h.act(|p| cover_response(p, &path)).unwrap();
+        assert_eq!(cover.status(), StatusCode::OK);
+        assert_eq!(cover.headers().get("Content-Type").unwrap(), "image/png");
+        assert!(cover.body().starts_with(b"\x89PNG"));
     }
 
     #[test]

@@ -161,7 +161,12 @@ fn an_ab_loop_needs_half_a_second_and_turns_off_on_the_third_press() {
     h.act(|p| p.cycle_ab_loop());
     assert!(h.notice().starts_with("looping"), "{}", h.notice());
     let end = h.act(|p| p.ab_loop.peek().and_then(|l| l.end)).unwrap();
-    h.run_until("the loop jumps back", |p| *p.position.peek() < end - 0.3);
+    // By where the engine plays, as the position shown may still be where B was marked.
+    h.run_until("playback reaches B", |p| p.live_position() >= end - 0.1);
+    h.run_until("the loop jumps back to A", |p| {
+        p.live_position() < end - 0.3
+    });
+    h.act(|p| assert!(p.loaded_entry.peek().is_some(), "the tone still plays"));
     h.act(|p| p.cycle_ab_loop());
     assert_eq!(h.notice(), "A-B loop off");
 }

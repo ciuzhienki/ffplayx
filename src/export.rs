@@ -40,9 +40,45 @@ struct Row {
 impl Player {
     /// Saves the playlist; call it from a click, since the picker needs one on the web.
     pub fn export(self) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            self.say(t!("nothing to export"));
+            return;
+        }
+        #[cfg(feature = "web")]
+        match pick_folder() {
+            Some(Ok(picked)) => {
+                spawn_forever(async move {
+                    match JsFuture::from(picked).await {
+                        Ok(folder) => self.save_into(folder.unchecked_into(), rows).await,
+                        // Closing the picker rejects with an AbortError; that needs no notice.
+                        Err(err) if is_abort(&err) => {}
+                        Err(err) => {
+                            self.warn(t!("cannot export: {reason}", reason = describe(&err)))
+                        }
+                    }
+                });
+            }
+            Some(Err(err)) => self.warn(t!("cannot export: {reason}", reason = describe(&err))),
+            None => self.download(rows),
+        }
+        #[cfg(feature = "desktop")]
+        spawn_forever(async move {
+            if let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_file_name(format!("{FILE_NAME}.m3u8"))
+                .add_filter("M3U8", &["m3u8"])
+                .save_file()
+                .await
+            {
+                self.save_to(handle.path(), rows);
+            }
+        });
+    }
+
+    /// The entries of the playlist, as they are exported.
+    fn rows(self) -> Vec<Row> {
         let picked = self.picked.peek();
-        let rows: Vec<Row> = self
-            .playlist
+        self.playlist
             .peek()
             .items()
             .map(|e| Row {
@@ -69,66 +105,37 @@ impl Player {
                     })
                     .collect(),
             })
+            .collect()
+    }
+
+    /// Writes `rows` to `dest`, with the paths of their files relative to its folder.
+    #[cfg(feature = "desktop")]
+    fn save_to(self, dest: &Path, rows: Vec<Row>) {
+        let base = dest.parent().unwrap_or(Path::new("."));
+        let items: Vec<Item> = rows
+            .into_iter()
+            .map(|mut row| {
+                if let Some(path) = &row.file {
+                    row.item.location = relative_path(base, path);
+                }
+                row.item.subtitles = row
+                    .subtitles
+                    .iter()
+                    .map(|(_, path)| relative_path(base, path))
+                    .collect();
+                row.item
+            })
             .collect();
-        drop(picked);
-        if rows.is_empty() {
-            self.say(t!("nothing to export"));
-            return;
+        let count = items.len();
+        let text = format::write_m3u8(&items);
+        match std::fs::write(dest, text) {
+            Ok(()) => self.say(t!(
+                "saved {place}; entries: {count}",
+                place = dest.display(),
+                count
+            )),
+            Err(err) => self.warn(t!("cannot export: {reason}", reason = err)),
         }
-        #[cfg(feature = "web")]
-        match pick_folder() {
-            Some(Ok(picked)) => {
-                spawn_forever(async move {
-                    match JsFuture::from(picked).await {
-                        Ok(folder) => self.save_into(folder.unchecked_into(), rows).await,
-                        // Closing the picker rejects with an AbortError; that needs no notice.
-                        Err(err) if is_abort(&err) => {}
-                        Err(err) => {
-                            self.warn(t!("cannot export: {reason}", reason = describe(&err)))
-                        }
-                    }
-                });
-            }
-            Some(Err(err)) => self.warn(t!("cannot export: {reason}", reason = describe(&err))),
-            None => self.download(rows),
-        }
-        #[cfg(feature = "desktop")]
-        spawn_forever(async move {
-            let Some(handle) = rfd::AsyncFileDialog::new()
-                .set_file_name(format!("{FILE_NAME}.m3u8"))
-                .add_filter("M3U8", &["m3u8"])
-                .save_file()
-                .await
-            else {
-                return;
-            };
-            let dest = handle.path().to_path_buf();
-            let base = dest.parent().unwrap_or(Path::new("."));
-            let items: Vec<Item> = rows
-                .into_iter()
-                .map(|mut row| {
-                    if let Some(path) = &row.file {
-                        row.item.location = relative_path(base, path);
-                    }
-                    row.item.subtitles = row
-                        .subtitles
-                        .iter()
-                        .map(|(_, path)| relative_path(base, path))
-                        .collect();
-                    row.item
-                })
-                .collect();
-            let count = items.len();
-            let text = format::write_m3u8(&items);
-            match std::fs::write(&dest, text) {
-                Ok(()) => self.say(t!(
-                    "saved {place}; entries: {count}",
-                    place = dest.display(),
-                    count
-                )),
-                Err(err) => self.warn(t!("cannot export: {reason}", reason = err)),
-            }
-        });
     }
 
     #[cfg(feature = "web")]
@@ -418,5 +425,57 @@ mod tests {
         );
         assert!(shared_folder(&paths(&["1.flac", "Music/2.flac"])).is_empty());
         assert!(shared_folder(&[]).is_empty());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_playlist_is_saved_with_paths_relative_to_its_folder() {
+        use crate::player::tests::Harness;
+
+        let mut h = Harness::new();
+        h.act(|p| p.export());
+        assert_eq!(h.notice(), "nothing to export");
+
+        for folder in ["music", "lists"] {
+            std::fs::create_dir_all(h.media.path(folder)).unwrap();
+        }
+        let tone = h.media.tone("music/tone.wav", 0.5);
+        let srt = "1\n00:00:00,000 --> 00:00:01,000\nHi\n";
+        let subtitles = h.media.write("music/extra.srt", srt);
+        h.add(vec![tone]);
+        h.add(vec![subtitles]);
+        h.run_until("the subtitles attach", |p| !p.subtitles.peek().is_empty());
+        h.act(|p| assert!(p.add_url("http://127.0.0.1:9/a.mp3")));
+
+        let dest = h.media.path("lists/playlist.m3u8");
+        h.act(|p| p.save_to(&dest, p.rows()));
+        assert_eq!(h.notice(), format!("saved {}; entries: 2", dest.display()));
+        let text = std::fs::read_to_string(&dest).unwrap();
+        assert_eq!(
+            text,
+            "#EXTM3U\n#EXTINF:1,tone.wav\n#EXTVLCOPT:sub-file=../music/extra.srt\n../music/tone.wav\n\
+             #EXTINF:-1,a.mp3\nhttp://127.0.0.1:9/a.mp3\n"
+        );
+
+        let nowhere = h.media.path("missing/playlist.m3u8");
+        h.act(|p| p.save_to(&nowhere, p.rows()));
+        assert!(h.notice().starts_with("cannot export: "), "{}", h.notice());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn paths_on_no_common_root_stay_whole() {
+        assert_eq!(
+            relative_path(Path::new("/a/b"), Path::new("/a/b/c.wav")),
+            "c.wav"
+        );
+        assert_eq!(
+            relative_path(Path::new("/a/b"), Path::new("/a/c/d.wav")),
+            "../c/d.wav"
+        );
+        assert_eq!(
+            relative_path(Path::new("x"), Path::new("y/z.wav")),
+            "y/z.wav"
+        );
     }
 }

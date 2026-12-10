@@ -1,11 +1,13 @@
 //! A player in an app without a window, with a muted engine, and settings in a folder of its own, under a view that tests render as HTML.
 
+mod captions;
 mod cli;
 mod keys;
 mod library;
 mod playback;
 mod remote;
 mod views;
+mod visuals;
 
 use std::time::{Duration, Instant};
 

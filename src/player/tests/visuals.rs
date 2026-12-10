@@ -1,0 +1,115 @@
+//! The visuals over the sound: which show, over a video too, how the statistics tell of them, and what a start keeps of them.
+
+use super::*;
+use crate::visual::Visual;
+use crate::viz::Scale;
+use ffplayx::engine::FrameQuery;
+
+fn ready(p: Player) -> bool {
+    p.loaded_entry.peek().is_some() && !*p.loading.peek()
+}
+
+/// Asks the engine for a frame, as the page does on each animation frame, so that it draws its layers.
+fn draw(p: Player) {
+    if let Some(engine) = p.engine.peek().as_ref() {
+        engine.next_frame(FrameQuery {
+            width: 320,
+            height: 180,
+            screen_height: 1080,
+            show_video: true,
+            prefer_yuv: false,
+            last_video_seq: 0,
+        });
+    }
+}
+
+/// The lines of the section of the statistics titled `title`.
+fn section(p: Player, title: &str) -> Vec<String> {
+    p.stats("")
+        .into_iter()
+        .find(|s| s.title == title)
+        .map(|s| s.lines)
+        .unwrap_or_default()
+}
+
+#[test]
+fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
+    let mut h = Harness::new();
+    h.act(|p| assert_eq!(section(p, "Visuals"), ["none"]));
+    let tone = h.media.tone("tone.wav", 3.0);
+    h.add(vec![tone]);
+    h.run_until("tone ready", ready);
+    h.act(|p| {
+        assert_eq!(p.shown_visuals(), [Visual::Spectrogram]);
+        assert!(!p.picture_shown());
+    });
+    // Bars go on with a linear scale, then a log one, then off.
+    h.act(|p| p.click_visual(Visual::Bars));
+    h.act(|p| {
+        assert_eq!(p.shown_visuals(), [Visual::Spectrogram, Visual::Bars]);
+        assert_eq!(p.visuals.peek().bars_scale, Scale::Linear);
+    });
+    h.run_until("both layers are told", |p| {
+        draw(p);
+        let lines = section(p, "Visuals");
+        lines.iter().any(|l| l.starts_with("spectrogram: "))
+            && lines.iter().any(|l| l.starts_with("bars (linear): "))
+            && lines.iter().any(|l| l.starts_with("spectrum of "))
+    });
+    h.act(|p| p.click_visual(Visual::Bars));
+    h.act(|p| assert_eq!(p.visuals.peek().bars_scale, Scale::Log));
+    h.act(|p| p.click_visual(Visual::Bars));
+    h.act(|p| p.click_visual(Visual::Spectrogram));
+    h.act(|p| assert!(p.shown_visuals().is_empty()));
+    let stats = h.act(|p| p.stats("draws=60 fetch=2 fps=59.9 mode=visuals"));
+    let visuals = stats.iter().find(|s| s.title == "Visuals").unwrap();
+    assert!(
+        visuals
+            .lines
+            .iter()
+            .any(|l| l.starts_with("60.0 draws/s, fetch 2 ms"))
+            && visuals.lines.iter().any(|l| l == "59.9 animation frames/s"),
+        "{:?}",
+        visuals.lines
+    );
+
+    // What shows is kept for the next start.
+    h.act(|p| p.click_visual(Visual::Bars));
+    let next = h.act(|_| Player::new());
+    h.act(|_| assert_eq!(next.visuals.peek().shown, [Visual::Bars]));
+}
+
+#[test]
+fn a_video_hides_the_visuals_unless_they_go_over_it() {
+    let mut h = Harness::new();
+    let clip = h.media.clip("clip.mkv");
+    h.add(vec![clip]);
+    h.run_until("clip ready", |p| ready(p) && *p.has_picture.peek());
+    h.act(|p| {
+        assert!(p.picture_shown());
+        assert!(p.shown_visuals().is_empty());
+        p.toggle_visuals_on_videos();
+    });
+    h.act(|p| {
+        assert!(!p.picture_shown());
+        assert_eq!(p.shown_visuals(), [Visual::Spectrogram]);
+    });
+    let next = h.act(|_| Player::new());
+    h.act(|_| assert!(*next.visuals_on_videos.peek()));
+}
+
+#[test]
+fn a_jump_needs_a_known_length_and_a_file_is_added_once() {
+    let mut h = Harness::new();
+    h.act(|p| p.seek_fraction(0.5));
+    assert_eq!(h.notice(), "this media has no known length to jump in");
+
+    let first = h.media.tone("first.wav", 3.0);
+    let second = h.media.tone("second.wav", 3.0);
+    h.add(vec![first.clone()]);
+    h.run_until("the first tone is ready", ready);
+    h.act(|p| p.seek_fraction(0.5));
+    h.run_until("playback jumps halfway", |p| p.live_position() >= 1.4);
+    h.add(vec![first, second]);
+    assert_eq!(h.notice(), "files added: 1; already in the playlist: 1");
+}

@@ -52,3 +52,20 @@ pub(super) fn describe_error(error: MediaError) -> String {
         code => t!("media error {code}", code),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_show_hours_only_from_an_hour_and_dashes_when_unknown() {
+        assert_eq!(format_time(0.0), "00:00");
+        assert_eq!(format_time(59.9), "00:59");
+        assert_eq!(format_time(3599.0), "59:59");
+        assert_eq!(format_time(3600.0), "1:00:00");
+        assert_eq!(format_time(36_061.0), "10:01:01");
+        for unknown in [f64::NAN, f64::INFINITY, -1.0] {
+            assert_eq!(format_time(unknown), "--:--");
+        }
+    }
+}
