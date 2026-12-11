@@ -6,7 +6,6 @@ use super::Player;
 #[cfg(feature = "desktop")]
 use super::entry::SubtitleSource;
 use crate::i18n::t;
-use crate::visual::scale_key;
 
 pub struct StatsSection {
     pub title: &'static str,
@@ -241,7 +240,6 @@ impl Player {
             || t!("the output's rate").to_string(),
             |r| format!("{r:.0} Hz"),
         );
-        let scale = self.visuals.read().bars_scale;
         let mut lines: Vec<String> = stats
             .layers
             .iter()
@@ -251,13 +249,8 @@ impl Player {
                 } else {
                     0.0
                 };
-                let scale = if layer.key == "bars" {
-                    format!(" ({})", scale_key(scale))
-                } else {
-                    String::new()
-                };
                 format!(
-                    "{}{scale}: {}x{}, window {} samples ({window_ms:.1} ms)",
+                    "{}: {}x{}, window {} samples ({window_ms:.1} ms)",
                     layer.key, layer.width, layer.height, layer.window
                 )
             })

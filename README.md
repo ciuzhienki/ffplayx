@@ -15,7 +15,7 @@ A lightweight, slightly geeky music and video player drawing FFplay's live stere
 
 FFplayx rests on three ideas:
 
-- It draws the live stereo spectrogram of `ffplay -showmode rdft` and frequency bars, and shows the playback statistics of FFplay.
+- It draws the live stereo spectrogram of `ffplay -showmode rdft`, alone by default, which frequency bars can join or replace, and shows the playback statistics of FFplay.
 - Around the picture is a full player, with playlists, tags, subtitles, keyboard shortcuts, and picture-in-picture.
 - One Rust code base runs offline in the browser and natively on the desktop with FFmpeg.
 
@@ -53,6 +53,8 @@ Choose the web app when you want nothing to install, or to play on a phone or ta
 In the browser, your files never leave your device and no network requests happen unless you open a web link. On desktop, FFplayx decodes audio, video, tags, and embedded subtitles directly with FFmpeg.
 
 The spectrogram plots low frequencies at the bottom, coloring the left channel red, the right channel green, and their blend blue, so centered sound looks gray to white. Dark specks in noise-like sound (reverb, breath, or hiss) appear where frequencies briefly cancel out, matching FFplay rather than smoothing them away.
+
+The Visuals menu has two groups, and shows at most one visual of each: one over time, which scrolls by, below one in place, which redraws what sounds now. Over time, besides the spectrogram, the reassigned spectrogram sharpens each band to the pitch and moment that its phase gives. In place, besides the bars, which spread the pitches on a log scale, the persistence spectrum traces the spectrum with phosphor afterglow in the channel colors of the spectrogram, and the vectorscope plots the left channel against the right as a glowing white X-Y trace.
 
 <!-- Optional. Cite test results or other evidence under `docs/` to demonstrate the project's advantages. -->
 
@@ -95,7 +97,7 @@ For example, this link opens Bizet's Habanera from *Carmen* (Jenny Lee Mitchell 
 The desktop app accepts files, folders, playlists, web links, and playback options together:
 
 ```sh
-ffplayx -V spectrogram,bars:log -s 1.25 -t 1:30 album/ track.mkv -c track.srt
+ffplayx -V spectrogram,bars -s 1.25 -t 1:30 album/ track.mkv -c track.srt
 ```
 
 Run `ffplayx --help` for the full option list.

@@ -13,8 +13,8 @@
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = "-C target-feature=+simd128"
 
 [vars]
-# The line coverage that coverage:rust measures over both builds, 66.8% for now, less a point or two as timing moves it, below which it fails; raise it as tests are added.
-coverage_floor = 65
+# The line coverage that coverage:rust measures over both builds, 69.0% for now, less a point or two as timing moves it, below which it fails; raise it as tests are added.
+coverage_floor = 67
 
 # Development
 # Outside the build group, which `ci` runs: check:rust and test:rust compile the desktop player already, and the release profile links it for minutes more.

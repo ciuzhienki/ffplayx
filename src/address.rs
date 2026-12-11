@@ -20,7 +20,7 @@ use crate::visual::{Visual, Visuals};
 /// - `t`: where the first track that plays starts, as `90`, `1:30`, or `1m30s`
 /// - `shuffle`: `on` or `off` (the default), for the order of what the address opens
 /// - `repeat`: `off`, `all`, or `one`
-/// - `visuals`: the visuals for this visit, as `spectrogram,bars:log` or `none`
+/// - `visuals`: the visuals for this visit, one over time and one in place at most, as `spectrogram,bars`, `reassigned,persistence`, or `none`
 /// - `speed`: the speed, as `1.5` or `1.5x`, within what the player offers (0.1x to 16x)
 /// - `volume`: the volume in percent, from `0` to `100`, as `40` or `40%`
 ///
@@ -99,7 +99,7 @@ impl Requested {
                 "visuals" => match parse_visuals(value) {
                     Some(visuals) => requested.visuals = Some(visuals),
                     None => requested.problems.push(t!(
-                        "unknown visuals: {value}; hint: for example, spectrogram,bars:log, or none",
+                        "unknown visuals: {value}; hint: for example, spectrogram,bars, reassigned,persistence, or none",
                         value
                     )),
                 },
@@ -213,21 +213,21 @@ fn parse_time(text: &str) -> Option<f64> {
     seconds.is_finite().then_some(seconds)
 }
 
-/// Reads visuals strictly: `none`, or a comma-separated list of `spectrogram`, `bars`, `bars:linear`, and `bars:log`.
+/// Reads visuals strictly: `none`, or a comma-separated list of at most one of `spectrogram` and `reassigned` and at most one of `bars`, `persistence`, and `vectorscope`.
 fn parse_visuals(text: &str) -> Option<Visuals> {
     let text = text.trim();
     if text == "none" {
         return Some(Visuals::parse(""));
     }
-    let known = |item: &str| {
-        let (key, option) = item.trim().split_once(':').unwrap_or((item.trim(), ""));
-        match key {
-            k if k == Visual::Spectrogram.key() => option.is_empty(),
-            k if k == Visual::Bars.key() => matches!(option, "" | "linear" | "log"),
-            _ => false,
+    let mut groups = Vec::new();
+    for item in text.split(',') {
+        let visual = Visual::from_key(item.trim())?;
+        if groups.contains(&visual.group()) {
+            return None;
         }
-    };
-    (!text.is_empty() && text.split(',').all(known)).then(|| Visuals::parse(text))
+        groups.push(visual.group());
+    }
+    Some(Visuals::parse(text))
 }
 
 #[cfg(test)]
@@ -269,16 +269,30 @@ mod tests {
     fn reads_visuals_strictly() {
         assert_eq!(parse_visuals("none"), Some(Visuals::parse("")));
         assert_eq!(
-            parse_visuals("spectrogram,bars:log"),
-            Some(Visuals::parse("spectrogram,bars:log"))
+            parse_visuals("spectrogram,bars"),
+            Some(Visuals::parse("spectrogram,bars"))
         );
-        assert_eq!(parse_visuals("bars:linear"), Some(Visuals::parse("bars")));
+        assert_eq!(
+            parse_visuals("persistence,reassigned"),
+            Some(Visuals::parse("reassigned,persistence"))
+        );
+        assert_eq!(
+            parse_visuals("vectorscope,spectrogram"),
+            Some(Visuals::parse("spectrogram,vectorscope"))
+        );
         for text in [
             "",
             "waves",
             "spectrogram,waves",
             "spectrogram:log",
-            "bars:loud",
+            "bars:log",
+            "bars:linear",
+            "persistence:log",
+            "persistence:power",
+            "vectorscope:log",
+            "spectrogram,reassigned",
+            "bars,persistence",
+            "persistence,vectorscope",
         ] {
             assert_eq!(parse_visuals(text), None, "{text}");
         }

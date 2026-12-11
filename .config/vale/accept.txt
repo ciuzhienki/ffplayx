@@ -7,8 +7,10 @@ Flatpak
 Forgejo
 Sigstore
 # endregion
+Academo
 WinGet
 FFmpeg
 FFplay
 FFplayx
 Welch
+[Vv]ectorscope

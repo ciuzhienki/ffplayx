@@ -1,0 +1,333 @@
+//! High-resolution low-frequency analysis for the visuals on a log axis, [`Bars`](super::Bars) and [`Persistence`](super::Persistence): a longer Welch window decimated for the bass band and zero-padded fourfold, so that the logarithmic left side resolves bass tones instead of blending a few wide bins into long slopes.
+
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+use realfft::num_complex::Complex;
+use realfft::{RealFftPlanner, RealToComplex};
+
+use super::spectrum::{LOG_MIN_HZ, nb_freq};
+use super::{SAMPLE_SCALE, Samples};
+
+/// Lowest and highest frequencies (Hz) of the one-octave cosine blend from the long low-frequency window to the standard FFplay window.
+const CROSSOVER_LO: f64 = 250.0;
+const CROSSOVER_HI: f64 = 500.0;
+
+/// Target sample rate after decimation: high enough that `Nyquist` (~3 kHz) sits six times above [`CROSSOVER_HI`].
+const LOW_TARGET_RATE: f64 = 6000.0;
+
+/// Decimated Welch window length (~0.34 s at 48 kHz), giving ~2.9 Hz true bin spacing.
+const LOW_WINDOW: usize = 2048;
+
+/// Zero-padded FFT length (4x [`LOW_WINDOW`]), giving ~0.73 Hz spacing so the curve at 20 Hz has ~8 points across each main lobe.
+const LOW_FFT_LEN: usize = 8192;
+
+/// Upper bound on input samples requested from the audio tap, leaving room in its 32768-sample ring buffer for catch-up steps at 96 kHz.
+const MAX_INPUT_LEN: usize = 24_576;
+
+const MAX_DECIM: usize = 16;
+
+/// Decimation and window geometry for one input sample rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    decim: usize,
+    half: usize,
+    decimated_len: usize,
+    input_len: usize,
+}
+
+impl Layout {
+    fn for_rate(sample_rate: f32) -> Self {
+        let rate = f64::from(sample_rate.max(1.0));
+        let decim = ((rate / LOW_TARGET_RATE).floor() as usize).clamp(1, MAX_DECIM);
+        let half = if decim > 1 { 4 * decim } else { 0 };
+        let max_decimated = MAX_INPUT_LEN.saturating_sub(2 * half) / decim;
+        let decimated_len = LOW_WINDOW.min(max_decimated).max(4);
+        let input_len = decimated_len * decim + 2 * half;
+        Self {
+            decim,
+            half,
+            decimated_len,
+            input_len,
+        }
+    }
+}
+
+/// Computes FFplay-calibrated fine levels up to [`CROSSOVER_HI`] from a decimated, zero-padded Welch FFT.
+pub(super) struct LowBand {
+    planner: RealFftPlanner<f32>,
+    fft: Option<Arc<dyn RealToComplex<f32>>>,
+    layout: Option<Layout>,
+    fir: Vec<f32>,
+    weights: Vec<f64>,
+    padded: Vec<f32>,
+    input: Vec<f32>,
+    spectrum: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    levels: [Vec<f32>; 2],
+}
+
+impl LowBand {
+    pub fn new() -> Self {
+        Self {
+            planner: RealFftPlanner::new(),
+            fft: None,
+            layout: None,
+            fir: Vec::new(),
+            weights: Vec::new(),
+            padded: Vec::new(),
+            input: Vec::new(),
+            spectrum: Vec::new(),
+            scratch: Vec::new(),
+            levels: [Vec::new(), Vec::new()],
+        }
+    }
+
+    /// Returns how many input samples at `sample_rate` the low-frequency window needs.
+    pub fn window_len(sample_rate: f32) -> usize {
+        Layout::for_rate(sample_rate).input_len
+    }
+
+    /// Returns the frequency spacing in Hz of each bin at `sample_rate`.
+    pub fn bin_hz(sample_rate: f32) -> f64 {
+        let rate = f64::from(sample_rate.max(1.0));
+        let layout = Layout::for_rate(sample_rate);
+        rate / (layout.decim * LOW_FFT_LEN) as f64
+    }
+
+    /// Analyzes both channels up to just past [`CROSSOVER_HI`], calibrated to match [`Analyzer::analyze_fine`](super::spectrum::Analyzer::analyze_fine) for `ref_bins`.
+    pub fn analyze(&mut self, samples: Samples<'_>, ref_bins: u32) -> &[Vec<f32>; 2] {
+        let layout = Layout::for_rate(samples.sample_rate);
+        let fft = self.prepare(layout);
+        let bin_hz = Self::bin_hz(samples.sample_rate);
+        let max_bin = LOW_FFT_LEN / 2 + 1;
+        let needed = ((CROSSOVER_HI / bin_hz).ceil() as usize + 4).min(max_bin);
+        let nb = nb_freq(ref_bins);
+        // Same coherent scaling as `Analyzer::weight`, using the decimated Welch window length so steady tones match to 0 dB across the crossover.
+        let w = 1.0 / (nb as f64).sqrt() * (2 * nb) as f64 / layout.decimated_len as f64;
+
+        for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
+            self.fill_input(channel, layout);
+            if fft
+                .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
+                .is_err()
+            {
+                debug_assert!(false, "low-band buffers come from the same plan");
+                self.spectrum.fill(Complex::default());
+            }
+            if let Some(levels) = self.levels.get_mut(ch) {
+                levels.clear();
+                levels.extend(self.spectrum.iter().take(needed).map(|&bin| {
+                    let (re, im) = (f64::from(bin.re), f64::from(bin.im));
+                    (w * (re * re + im * im).sqrt()).sqrt() as f32
+                }));
+            }
+        }
+        &self.levels
+    }
+
+    fn prepare(&mut self, layout: Layout) -> Arc<dyn RealToComplex<f32>> {
+        let fft = match &self.fft {
+            Some(fft) => fft.clone(),
+            None => {
+                let fft = self.planner.plan_fft_forward(LOW_FFT_LEN);
+                self.input = fft.make_input_vec();
+                self.spectrum = fft.make_output_vec();
+                self.scratch = fft.make_scratch_vec();
+                self.fft = Some(fft.clone());
+                fft
+            }
+        };
+        if self.layout == Some(layout) {
+            return fft;
+        }
+        self.layout = Some(layout);
+        self.fir = if layout.decim > 1 {
+            blackman_lowpass(layout.decim, layout.half)
+        } else {
+            Vec::new()
+        };
+        let half = layout.decimated_len as f64 / 2.0;
+        self.weights = (0..layout.decimated_len)
+            .map(|x| {
+                let w = (x as f64 - half) / half;
+                1.0 - w * w
+            })
+            .collect();
+        fft
+    }
+
+    fn fill_input(&mut self, channel: &[f32], layout: Layout) {
+        let source: &[f32] = if let Some(tail) = channel
+            .len()
+            .checked_sub(layout.input_len)
+            .and_then(|start| channel.get(start..))
+        {
+            tail
+        } else {
+            let pad = layout.input_len.saturating_sub(channel.len());
+            self.padded.clear();
+            self.padded.resize(pad, 0.0);
+            self.padded.extend_from_slice(channel);
+            &self.padded
+        };
+
+        if layout.decim == 1 {
+            for ((slot, &weight), &sample) in self
+                .input
+                .iter_mut()
+                .zip(&self.weights)
+                .zip(source.iter().take(layout.decimated_len))
+            {
+                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
+            }
+        } else {
+            let taps = self.fir.len();
+            for (i, (slot, &weight)) in self.input.iter_mut().zip(&self.weights).enumerate() {
+                let start = i * layout.decim;
+                let sample = dot(
+                    source.get(start..start + taps).unwrap_or_default(),
+                    &self.fir,
+                );
+                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
+            }
+        }
+        if let Some(rest) = self.input.get_mut(layout.decimated_len..) {
+            rest.fill(0.0);
+        }
+    }
+}
+
+/// Returns the sum of the products of `a` and `b`, in eight running sums that the compiler keeps in vector registers, rather than one, whose order it may not change.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    const LANES: usize = 8;
+    let (a_lanes, a_rest) = a.as_chunks::<LANES>();
+    let (b_lanes, b_rest) = b.as_chunks::<LANES>();
+    let mut sums = [0.0f32; LANES];
+    for (x, y) in a_lanes.iter().zip(b_lanes) {
+        for ((sum, &x), &y) in sums.iter_mut().zip(x).zip(y) {
+            *sum += x * y;
+        }
+    }
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(&x, &y)| x * y).sum();
+    sums.iter().sum::<f32>() + rest
+}
+
+#[derive(Clone, Copy, Debug)]
+enum LowSpan {
+    /// Peak bin in `lo..hi`, used where a position spans at least one low-band bin.
+    Max(usize, usize),
+    /// Linear blend between `lo` and `lo + 1`, used where zero-padded bins are narrower than a position.
+    Blend(usize, f32),
+}
+
+impl LowSpan {
+    fn value(self, levels: &[f32]) -> f32 {
+        let at = |bin: usize| levels.get(bin).copied().unwrap_or(0.0);
+        match self {
+            Self::Max(lo, hi) => levels
+                .get(lo..hi)
+                .map_or(0.0, |span| span.iter().copied().fold(0.0, f32::max)),
+            Self::Blend(lo, t) => {
+                let (a, b) = (at(lo), at((lo + 1).min(levels.len().saturating_sub(1))));
+                a + (b - a) * t
+            }
+        }
+    }
+}
+
+/// Maps each position on a log axis up to [`CROSSOVER_HI`], a screen column or a bar, to its low-band bin span and its weight in the blend across the crossover.
+#[derive(Default)]
+pub(super) struct LowMap {
+    key: Option<(u32, u32, u64, u64)>,
+    /// The positions from the lowest that use the low-band spectrum, each with `(weight, span)`.
+    columns: Vec<(f32, LowSpan)>,
+}
+
+impl LowMap {
+    /// Matches the map to `width` positions over the `bins` bins of `hi_bin_hz` Hz that [`Bands`](super::spectrum::Bands) spreads on a log axis, and the `low_bins` bins of `low_bin_hz` Hz of the low band.
+    pub fn update(
+        &mut self,
+        width: u32,
+        bins: u32,
+        hi_bin_hz: f64,
+        low_bin_hz: f64,
+        low_bins: usize,
+    ) {
+        let key = Some((width, bins, hi_bin_hz.to_bits(), low_bin_hz.to_bits()));
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        self.columns.clear();
+        if width == 0 || bins == 0 || hi_bin_hz <= 0.0 || low_bin_hz <= 0.0 || low_bins == 0 {
+            return;
+        }
+        // Match the logarithmic frequency axis of `Bands::update` exactly so the crossover introduces no horizontal shift.
+        let top_hz = f64::from(bins) * hi_bin_hz;
+        let bottom_hz = LOG_MIN_HZ.max(hi_bin_hz).min(top_hz / 2.0);
+        let ratio = top_hz / bottom_hz;
+        let hz_at = |i: u32| bottom_hz * ratio.powf(f64::from(i) / f64::from(width));
+        let log_span = (CROSSOVER_HI / CROSSOVER_LO).ln();
+
+        for x in 0..width {
+            let (f0, f1) = (hz_at(x), hz_at(x + 1));
+            let fc = (f0 * f1).sqrt();
+            if fc >= CROSSOVER_HI {
+                break;
+            }
+            let weight = if fc <= CROSSOVER_LO {
+                1.0
+            } else {
+                let t = (fc / CROSSOVER_LO).ln() / log_span;
+                (0.5 * (1.0 + (PI * t).cos())) as f32
+            };
+            let (start, end) = (f0 / low_bin_hz, f1 / low_bin_hz);
+            let span = if end - start >= 1.0 {
+                let lo = (start.floor() as usize).min(low_bins - 1);
+                LowSpan::Max(lo, (end.ceil() as usize).clamp(lo + 1, low_bins))
+            } else {
+                let center = fc / low_bin_hz;
+                let lo = (center.floor() as usize).min(low_bins - 1);
+                LowSpan::Blend(lo, (center - lo as f64).clamp(0.0, 1.0) as f32)
+            };
+            self.columns.push((weight, span));
+        }
+    }
+
+    /// Returns the level of position `x`: from the low band, or the level `hi_level` of [`Bands`](super::spectrum::Bands), or a blend of both across the crossover.
+    pub fn blend(&self, x: usize, low_levels: &[f32], hi_level: f32) -> f32 {
+        match self.columns.get(x) {
+            Some(&(weight, span)) if weight >= 1.0 => span.value(low_levels),
+            Some(&(weight, span)) => span.value(low_levels) * weight + hi_level * (1.0 - weight),
+            None => hi_level,
+        }
+    }
+}
+
+/// Builds a unity-DC-gain Blackman-windowed `sinc` low-pass filter with cutoff at the decimated `Nyquist` (`0.5 / decim`), rejecting every aliasing band of `[0, CROSSOVER_HI]` by more than 60 dB.
+fn blackman_lowpass(decim: usize, half: usize) -> Vec<f32> {
+    let taps = 2 * half + 1;
+    let m = (2 * half) as f64;
+    let fc = 0.5 / decim as f64;
+    let mut fir: Vec<f32> = (0..taps)
+        .map(|k| {
+            let n = k as f64 - half as f64;
+            let sinc = if n == 0.0 {
+                2.0 * fc
+            } else {
+                (TAU * fc * n).sin() / (PI * n)
+            };
+            let w =
+                0.42 - 0.5 * (TAU * k as f64 / m).cos() + 0.08 * (2.0 * TAU * k as f64 / m).cos();
+            (sinc * w) as f32
+        })
+        .collect();
+    let sum: f32 = fir.iter().sum();
+    if sum > 0.0 {
+        for tap in &mut fir {
+            *tap /= sum;
+        }
+    }
+    fir
+}

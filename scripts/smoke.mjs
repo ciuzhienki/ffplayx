@@ -624,47 +624,42 @@ await sleep(1500);
 	keys.spectrogramBefore = await layer("spectrogram");
 	await click('button[aria-label="Visuals"]');
 	await sleep(200);
-	await click(".visual-menu .item:nth-child(2)");
+	await click(".visual-menu .item.bars");
 	await sleep(800);
 	keys.spectrogramAfter = await layer("spectrogram");
 	keys.bars = await layer("bars");
 	keys.visualsSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
 	const barsRow = () =>
 		evaluate(`(() => {
-      const row = document.querySelector(".visual-menu .item:nth-child(2)");
+      const row = document.querySelector(".visual-menu .item.bars");
       return {
         on: row.getAttribute("aria-checked"),
-        text: row.getAttribute("aria-label"),
-        lit: [...row.querySelectorAll(".step")].map((s) => s.classList.contains("lit")).join(","),
+        text: row.querySelector(".label").textContent,
       };
     })()`);
-	keys.barsLinear = await barsRow();
+	keys.barsOn = await barsRow();
 	const cornerAlpha = () =>
 		evaluate(
 			`document.querySelector("canvas.bars").getContext("2d").getImageData(0, 0, 1, 1).data[3]`,
 		);
 	keys.blend = await cornerAlpha();
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await sleep(500);
 	keys.barsAlphaAsBottom = await cornerAlpha();
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await sleep(1000);
 	keys.barsAlphaAsOverlay = await cornerAlpha();
 	keys.spectrogramAgain = await layer("spectrogram");
-	await click(".visual-menu .item:nth-child(2)");
-	await sleep(1000);
-	keys.scaleSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
-	keys.logBars = await layer("bars");
-	keys.barsLog = await barsRow();
-	await click(".visual-menu .item:nth-child(2)");
+	// A second click turns the bars off.
+	await click(".visual-menu .item.bars");
 	await sleep(100);
 	keys.barsOff = await barsRow();
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await sleep(300);
 	keys.allOff = await evaluate(
 		`[...document.querySelectorAll(".visuals canvas")].every((c) => c.hidden && c.width === 0)`,
 	);
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await click('button[aria-label="Visuals"]');
 	await sleep(300);
 	// The visuals have no key: v and Shift+V leave them as the menu set them.
@@ -676,6 +671,27 @@ await sleep(1500);
 		before,
 		await evaluate(`localStorage.getItem("ffplayx.visuals")`),
 	];
+	// The other visual of each group takes its canvas, and the spectrogram comes back alone.
+	await click('button[aria-label="Visuals"]');
+	await sleep(200);
+	await click(".visual-menu .item.reassigned");
+	await click(".visual-menu .item.persistence");
+	await sleep(1000);
+	keys.swapSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
+	keys.reassigned = await layer("reassigned");
+	keys.persistence = await layer("persistence");
+	keys.persistenceBox = await evaluate(
+		`document.querySelector("canvas.persistence").getBoundingClientRect().width`,
+	);
+	await click(".visual-menu .item.spectrogram");
+	await click(".visual-menu .item.vectorscope");
+	await sleep(1000);
+	keys.pairSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
+	keys.vectorscope = await layer("vectorscope");
+	await click(".visual-menu .item.vectorscope");
+	await click('button[aria-label="Visuals"]');
+	await sleep(300);
+	keys.swapBack = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
 }
 const panelShot = await send("Page.captureScreenshot", { format: "png" });
 writeFileSync(
@@ -863,13 +879,13 @@ writeFileSync(
 	keys.videosSaved = await evaluate(
 		`localStorage.getItem("ffplayx.visuals-on-videos")`,
 	);
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await sleep(300);
 	keys.videoBlack = await state();
 	keys.videoBlackLayers = await evaluate(
 		`[...document.querySelectorAll(".visuals canvas")].every((c) => c.width === 0)`,
 	);
-	await click(".visual-menu .item:nth-child(1)");
+	await click(".visual-menu .item.spectrogram");
 	await click(".visual-menu .item.videos");
 	await click('button[aria-label="Visuals"]');
 	await sleep(300);
@@ -1350,7 +1366,7 @@ keys.sessionAfterQuit = await evaluate(`navigator.mediaSession.playbackState`);
 		["url", `${site}/tone-1.wav`],
 		["t", "1.5"],
 		["repeat", "all"],
-		["visuals", "bars:log"],
+		["visuals", "bars"],
 		["speed", "2.5x"],
 		["volume", "40"],
 	]);
@@ -1373,7 +1389,7 @@ keys.sessionAfterQuit = await evaluate(`navigator.mediaSession.playbackState`);
     volume: document.querySelector("video").volume,
     warning: document.querySelector(".notice.warning")?.textContent ?? null,
     repeat: !!document.querySelector('button[aria-label="Repeat: loop all"]'),
-    layers: ["spectrogram", "bars"].filter((name) => !document.querySelector("canvas." + name).hidden),
+    layers: ["spectrogram", "bars"].filter((name) => document.querySelector("canvas." + name)?.hidden === false),
     visualsSaved: localStorage.getItem("ffplayx.visuals"),
   })`);
 	keys.requested.visualsBefore = visualsBefore;
@@ -1712,18 +1728,25 @@ check(
 	`visuals saved ${keys.visualsSaved}, bars corner alpha ${keys.blend}`,
 );
 check(
-	keys.scaleSaved === "spectrogram,bars:log" &&
-		keys.logBars.lit > 0 &&
-		keys.barsLinear.text === "Bars, linear" &&
-		keys.barsLinear.lit === "true,false" &&
-		keys.barsLog.text === "Bars, log" &&
-		keys.barsLog.lit === "false,true" &&
+	keys.barsOn.on === "true" &&
+		keys.barsOn.text === "Bars" &&
 		keys.barsOff.on === "false" &&
-		keys.barsOff.text === "Bars" &&
-		keys.barsOff.lit === "false,false",
-	`bars steps: saved ${keys.scaleSaved}, ${JSON.stringify([keys.logBars, keys.barsLinear, keys.barsLog, keys.barsOff])}`,
+		keys.barsOff.text === "Bars",
+	`bars on and off: ${JSON.stringify([keys.barsOn, keys.barsOff])}`,
 );
 check(keys.allOff, "turning every visual off left a canvas drawn");
+check(
+	keys.swapSaved === "reassigned,persistence" &&
+		keys.reassigned.lit > 0 &&
+		keys.persistence.lit > 0 &&
+		keys.persistence.width <= 960 &&
+		keys.persistenceBox >= keys.persistence.width &&
+		keys.pairSaved === "spectrogram,vectorscope" &&
+		keys.vectorscope.lit > 0 &&
+		keys.vectorscope.width <= 960 &&
+		keys.swapBack === "spectrogram",
+	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope])}`,
+);
 check(
 	keys.vKept[0] === keys.vKept[1],
 	`v changed the visuals: ${JSON.stringify(keys.vKept)}`,

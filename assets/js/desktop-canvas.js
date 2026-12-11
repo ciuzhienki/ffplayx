@@ -664,7 +664,13 @@ if (!window.__ffplayxCanvasLoop) {
 
 	const stageEl = document.querySelector(".stage");
 	if (stageEl && typeof MutationObserver !== "undefined") {
-		new MutationObserver(() => {
+		new MutationObserver((records) => {
+			// Of the nodes that come and go, only canvases of the visuals matter; captions change their text all the time.
+			const relevant = records.some(
+				(r) =>
+					r.type === "attributes" || r.target.classList?.contains("visuals"),
+			);
+			if (!relevant) return;
 			const layer1 = document.getElementById("ffplayx-layer-1");
 			if (
 				specGlCache?.state &&
@@ -678,6 +684,8 @@ if (!window.__ffplayxCanvasLoop) {
 		}).observe(stageEl, {
 			attributes: true,
 			attributeFilter: ["hidden"],
+			// Another visual of a group takes a new canvas, which may come hidden.
+			childList: true,
 			subtree: true,
 		});
 	}
@@ -1100,6 +1108,15 @@ if (!window.__ffplayxCanvasLoop) {
 								specGlDirty = sgl;
 								if (!backend) backend = "(gl1)";
 							} else {
+								// A picture in place of the bars, such as the persistence spectrum, draws on its own canvas: bars that the spectrogram canvas composited go.
+								if (order !== 0) {
+									if (canvas) canvas.style.visibility = "";
+									layer1Standalone = true;
+									if (specGlCache?.state && specGlCache.state.barsVerts > 0) {
+										specGlCache.state.barsVerts = 0;
+										specGlDirty = specGlCache.state;
+									}
+								}
 								const ctx = getLayerCtx(order, canvas);
 								if (canvas && (canvas.width !== cw || canvas.height !== ch)) {
 									canvas.width = cw;

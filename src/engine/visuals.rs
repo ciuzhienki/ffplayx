@@ -43,12 +43,12 @@ struct Layer {
 }
 
 impl Layer {
-    /// Returns whether the size changed, which restarts the visualizer.
+    /// Matches the frame to a canvas of `width` by `height` pixels, at the size the visualizer draws for it. Returns whether the size changed, which restarts the visualizer.
     fn fit(&mut self, width: u32, height: u32) -> bool {
         let size = if width == 0 || height == 0 {
             (0, 0)
         } else {
-            (width, height)
+            self.visualizer.frame_size(width, height)
         };
         if size == (self.width, self.height) {
             return false;

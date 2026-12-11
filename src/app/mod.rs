@@ -25,7 +25,7 @@ use crate::panel::PlaylistPanel;
 #[cfg(feature = "web")]
 use crate::player::Pick;
 use crate::player::{Menu, Player};
-use crate::visual::Visual;
+use crate::visual::{Group, Visual};
 use crate::widgets::{MenuAnchor, keep_focus};
 use crate::{awake, stats};
 #[cfg(feature = "desktop")]
@@ -234,23 +234,37 @@ pub(crate) fn App() -> Element {
                         canvas { id: "ffplayx-picture", class: "picture", hidden: !picture_shown }
                     }
                 }
-                // One canvas per visual, blended over a black background.
+                // One canvas per group of visuals, the group in place blended over the group over time, over a black background.
                 div { class: "visuals", hidden: picture_shown,
-                    for visual in Visual::ALL {
-                        canvas {
-                            key: "{visual.key()}",
-                            id: "ffplayx-layer-{visual.index()}",
-                            class: "layer {visual.key()}",
-                            hidden: !visuals.contains(&visual),
-                            onmounted: move |_event| {
-                                #[cfg(feature = "web")]
-                                {
-                                    if let Some(slot) = player.canvases.write().get_mut(visual.index()) {
-                                        *slot = _event.as_web_event().dyn_into().ok();
+                    {
+                        Group::ALL
+                            .into_iter()
+                            .map(|group| {
+                                let shown = visuals.iter().copied().find(|v| v.group() == group);
+                                let name = shown.map_or("", Visual::key);
+                                // On desktop, the page draws some visuals with WebGL and others in 2D, and a canvas keeps the first kind of context it gets, so another visual of the group takes a new canvas.
+                                let key = if cfg!(feature = "desktop") {
+                                    format!("{}-{name}", group.key())
+                                } else {
+                                    group.key().to_string()
+                                };
+                                rsx! {
+                                    canvas {
+                                        key: "{key}",
+                                        id: "ffplayx-layer-{group.index()}",
+                                        class: "layer {group.key()} {name}",
+                                        hidden: shown.is_none(),
+                                        onmounted: move |_event| {
+                                            #[cfg(feature = "web")]
+                                            {
+                                                if let Some(slot) = player.canvases.write().get_mut(group.index()) {
+                                                    *slot = _event.as_web_event().dyn_into().ok();
+                                                }
+                                            }
+                                        },
                                     }
                                 }
-                            },
-                        }
+                            })
                     }
                 }
                 // On web, hidden videos show captions here; on desktop, all captions draw here.

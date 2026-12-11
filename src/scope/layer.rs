@@ -25,7 +25,7 @@ pub(super) enum Blend {
 }
 
 impl Layer {
-    /// Matches the frame to the canvas size in CSS pixels; a hidden canvas gets an empty frame.
+    /// Matches the frame to the canvas size in CSS pixels, or the smaller size that the visualizer draws for it, which the canvas stretches; a hidden canvas gets an empty frame.
     ///
     /// FFplay draws in logical pixels and SDL scales the picture to a HiDPI screen with linear filtering, which softens single dark pixels. Drawing in CSS pixels and letting the browser scale the canvas gives the same look; device pixels show sharp specks.
     ///
@@ -38,7 +38,7 @@ impl Layer {
         let (width, height) = if shown.0 == 0 || shown.1 == 0 {
             (0, 0)
         } else {
-            shown
+            self.visualizer.frame_size(shown.0, shown.1)
         };
         if (width, height) == (self.frame.width(), self.frame.height()) {
             return false;

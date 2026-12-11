@@ -1,6 +1,6 @@
 [package]
 name = "ffplayx"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop."

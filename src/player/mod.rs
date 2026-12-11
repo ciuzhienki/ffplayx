@@ -35,9 +35,8 @@ use crate::playlist::Playlist;
 #[cfg(feature = "web")]
 use crate::scope::Scope;
 #[cfg(feature = "web")]
-use crate::visual::Visual;
+use crate::visual::Group;
 use crate::visual::Visuals;
-use crate::viz::Scale;
 use entry::SubtitleTrack;
 use storage::{SHUFFLE_KEY, VISUALS_KEY, VISUALS_ON_VIDEOS_KEY, saved_item, saved_side};
 
@@ -121,9 +120,9 @@ pub struct Player {
     pub root: Signal<Option<DomElement>>,
     #[cfg(feature = "web")]
     pub video: Signal<Option<HtmlVideoElement>>,
-    /// One canvas per visual, in [`Visual::ALL`] order.
+    /// One canvas per group of visuals, in [`Group::ALL`] order, which the visual of the group that shows draws on.
     #[cfg(feature = "web")]
-    pub canvases: Signal<[Option<HtmlCanvasElement>; Visual::ALL.len()]>,
+    pub canvases: Signal<[Option<HtmlCanvasElement>; Group::ALL.len()]>,
     #[cfg(feature = "desktop")]
     pub engine: Signal<Option<Arc<Engine>>>,
     #[cfg(feature = "desktop")]
@@ -147,7 +146,6 @@ pub struct Player {
     poll_wake: Signal<Arc<tokio::sync::Notify>>,
     pub visuals: Signal<Visuals>,
     pub visuals_on_videos: Signal<bool>,
-    layer_scale: Signal<Option<Scale>>,
     /// The sample rate the spectrum is drawn for; see [`Player::sync_reference_rate`].
     reference_rate: Signal<Option<f32>>,
     #[cfg(feature = "web")]
@@ -249,7 +247,6 @@ impl Player {
                 saved_item(VISUALS_KEY).map_or_else(Visuals::default, |s| Visuals::parse(&s)),
             ),
             visuals_on_videos: owned(saved_item(VISUALS_ON_VIDEOS_KEY).as_deref() == Some("on")),
-            layer_scale: owned(None),
             reference_rate: owned(None),
             #[cfg(feature = "web")]
             pip_window: owned(None),

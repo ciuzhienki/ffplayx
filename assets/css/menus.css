@@ -1,5 +1,21 @@
-.visual-menu {
-	min-width: 240px;
+/* A group of visuals; not `.group`, the class of the groups of buttons in the bar, which centers them. */
+.visual-menu .kind {
+	display: flex;
+	flex-direction: column;
+}
+
+.visual-menu .kind + .kind {
+	margin-top: 4px;
+	padding-top: 4px;
+	border-top: 1px solid var(--line);
+}
+
+.visual-menu .heading {
+	padding: 4px 10px 2px;
+	color: var(--muted);
+	font-size: 11px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
 }
 
 /* Still selectable while a video shows its picture, for when the visuals show. */
@@ -11,29 +27,6 @@
 	margin-top: 4px;
 	border-top: 1px solid var(--line);
 	border-radius: 0 0 var(--radius) var(--radius);
-}
-
-.visual-menu .steps {
-	display: flex;
-	gap: 3px;
-	margin-left: auto;
-}
-
-.visual-menu .step {
-	min-width: 30px;
-	padding: 1px 0;
-	border: 1px solid var(--line);
-	border-radius: 4px;
-	color: var(--muted);
-	font: 10px var(--mono);
-	text-align: center;
-	text-transform: uppercase;
-}
-
-.visual-menu .step.lit {
-	border-color: var(--accent);
-	background: var(--accent);
-	color: #000;
 }
 
 .visual-menu .tick {

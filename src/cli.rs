@@ -16,8 +16,11 @@ options:
   -s SPEED      playback speed, from 0.1 to 16
   -v VOLUME     volume percentage, from 0 to 100
   -r MODE       repeat mode: off, all, or one
-  -V VISUALS    visuals, as spectrogram,bars:log, or none
+  -V VISUALS    visuals, one over time (spectrogram or reassigned) and one
+                in place (bars, persistence, or vectorscope) at most, as
+                spectrogram,bars, or none
   -S            shuffle playback order
+  --            read every argument after it as a file, folder, or url
   -h, --help    show this help and exit
   --version     show version and exit
   --register    offer FFplayx in Open with and Default apps of Windows for the
@@ -164,6 +167,7 @@ mod tests {
         assert!(matches!(parse(["--unregister"]), Action::Register(false)));
         assert!(matches!(parse(["-z"]), Action::Fail(_)));
         assert!(matches!(parse(["-t"]), Action::Fail(_)));
+        assert!(matches!(parse(["--", "-S"]), Action::Fail(t) if t.contains("-S")));
 
         let Action::Run(launch) = parse([
             "-S",
@@ -176,7 +180,7 @@ mod tests {
             "-v",
             "50",
             "-V",
-            "bars:log",
+            "bars",
             "https://example.com/a.mp4",
             "-c",
             "https://example.com/a.srt",
@@ -187,6 +191,10 @@ mod tests {
         assert_eq!(launch.requested.start, Some(90.0));
         assert_eq!(launch.requested.speed, Some(1.5));
         assert_eq!(launch.requested.volume, Some(0.5));
+        assert_eq!(
+            launch.requested.visuals,
+            Some(crate::visual::Visuals::parse("bars"))
+        );
         assert_eq!(
             launch.requested.media,
             [(

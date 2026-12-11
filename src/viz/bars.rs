@@ -1,29 +1,38 @@
+use super::low_band::{LowBand, LowMap};
 use super::spectrum::{Analyzer, Bands, Scale, color};
 use super::{BarSlice, Frame, Rect, Samples, Visualizer};
 
 /// Bar and gap widths in pixels.
-const BAR_WIDTH: u32 = 5;
-const GAP: u32 = 2;
+const BAR_WIDTH: u32 = 3;
+const GAP: u32 = 1;
 
 const CAP_ROWS: u32 = 2;
 
-/// Bar fall speed (levels per second) and peak-marker hold time (seconds). Rising is never slowed.
-const BAR_FALL: f32 = 400.0;
+/// The level at the top of the picture, 12 dB above level 255, where FFplay turns white, so that loud music seldom pins the bars to the top: on loud masters, a bar reaches the top in about one period of six, against nearly all of them at level 255. Levels are the square root of magnitudes, so the top is `255 * 10^(12 / 40)`, twice level 255.
+const TOP: f32 = 508.8;
+
+/// Bar fall speed (heights per second) and peak-marker hold time (seconds). Rising is never slowed.
+const BAR_FALL: f32 = 400.0 / 255.0;
 const CAP_HOLD: f64 = 0.4;
-const CAP_FALL: f32 = 150.0;
+const CAP_FALL: f32 = 150.0 / 255.0;
 
 /// Limits how many periods one call catches up on after a stall.
 const MAX_PERIODS_PER_DRAW: f64 = 4.0;
 
-/// A spectrum of vertical bars from the left edge to the right edge, drawn from the same analysis as the [`Rdft`](crate::viz::Rdft) spectrogram: the newest spectrogram column, laid on its side.
+/// A spectrum of vertical bars from the left edge to the right edge, low to high pitch on a log scale from 20 Hz, as tall as the levels of the [`Rdft`](crate::viz::Rdft) spectrogram.
 ///
-/// A bar is as tall as its level, and each row has the brightness the spectrogram gives that level, so the top of a bar has the color of the spectrogram. As there, red is the left channel, green the right, and blue their average: a bar with both channels is gray to white, and the part only one channel reaches is red or green. Bars sink smoothly, and a marker holds each peak for a moment.
+/// Above 500 Hz, a bar takes the loudest level of the bins of the spectrogram under it. Below, where a bar is narrower than a bin, it blends into the levels of a longer window, as the bass of [`Persistence`](crate::viz::Persistence) does, so that close bass tones stand as bars of their own rather than as one slope.
+///
+/// A bar is as tall as its level, on the scale of FFplay from level 0 at the bottom to 12 dB above its white at the top, where level 255 lies halfway up. Each row is as bright as it is high, so that low bars fade toward black alone and toward transparent over a spectrogram, and the marker that holds each peak for a moment has the color the spectrogram gives the level. As there, red is the left channel, green the right, and blue their average: a bar with both channels is gray to white, and the part only one channel reaches is red or green. Bars sink smoothly.
 pub struct Bars {
     period: f64,
-    scale: Scale,
     pending: f64,
     analyzer: Analyzer,
+    low: LowBand,
     bands: Bands,
+    low_map: LowMap,
+    /// The level each bar rises to in each channel, from the latest analysis.
+    targets: Vec<[f32; 2]>,
     bars: Vec<Bar>,
     /// Whether the frame shows `bars`; false after a reset, when everything is drawn.
     painted: bool,
@@ -67,7 +76,7 @@ impl Look {
     fn color(&self, row: u32, height: u32) -> [u8; 3] {
         let [a, b] = self.heights;
         if row < a || row < b {
-            // The level this row stands for, rounded up so a lit row is never black.
+            // As bright as the row is high, rounded up so a lit row is never black.
             let level = ((row + 1) * 255).div_ceil(height).min(255) as u8;
             let lit = |h: u32| if row < h { level } else { 0 };
             return color(lit(a), lit(b));
@@ -86,10 +95,12 @@ impl Bars {
     pub fn new() -> Self {
         Self {
             period: Self::DEFAULT_PERIOD,
-            scale: Scale::Linear,
             pending: 0.0,
             analyzer: Analyzer::new(),
+            low: LowBand::new(),
             bands: Bands::default(),
+            low_map: LowMap::default(),
+            targets: Vec::new(),
             bars: Vec::new(),
             painted: false,
         }
@@ -107,11 +118,6 @@ impl Bars {
         self
     }
 
-    pub fn with_scale(mut self, scale: Scale) -> Self {
-        self.scale = scale;
-        self
-    }
-
     fn count(width: u32) -> usize {
         ((width + GAP) / (BAR_WIDTH + GAP)).max(1) as usize
     }
@@ -122,25 +128,56 @@ impl Bars {
         (start, end.saturating_sub(GAP).max(start + 1).min(width))
     }
 
-    fn settle(bar: &mut Bar, targets: [u8; 2], step: f64) {
-        let fall = BAR_FALL * step as f32;
+    /// Analyzes the latest audio into the level of each of `n` bars, in `targets`: the loudest level of the spectrogram under a bar, blended below 500 Hz into that of the low band, and truncated as FFplay truncates levels, but not to 255.
+    fn measure(&mut self, samples: Samples<'_>, height: u32, n: usize) {
+        let bins = self.analyzer.bins(height);
+        let bin_hz = self.analyzer.bin_hz(height, samples.sample_rate);
+        self.bands.update(Scale::Log, n as u32, bins, bin_hz);
+        let low = self.low.analyze(samples, bins);
+        let low_bins = low.first().map_or(0, Vec::len);
+        self.low_map.update(
+            n as u32,
+            bins,
+            bin_hz,
+            LowBand::bin_hz(samples.sample_rate),
+            low_bins,
+        );
+        // Above 255 too, which FFplay shows white.
+        let hi = self.analyzer.analyze_fine(samples, height);
+        self.targets.clear();
+        self.targets.extend((0..n).map(|i| {
+            [0, 1].map(|ch| {
+                let (Some(hi), Some(low)) = (hi.get(ch), low.get(ch)) else {
+                    return 0.0;
+                };
+                let level = self.low_map.blend(i, low, self.bands.value(i, hi));
+                level.floor().clamp(0.0, TOP)
+            })
+        }));
+    }
+
+    fn settle(bar: &mut Bar, targets: [f32; 2], step: f64) {
+        let fall = BAR_FALL * TOP * step as f32;
         for (level, target) in bar.levels.iter_mut().zip(targets) {
-            *level = f32::from(target).max(*level - fall);
+            *level = target.max(*level - fall);
         }
         let top = bar.levels[0].max(bar.levels[1]);
         if top >= bar.peak {
             bar.peak = top;
             bar.hold = CAP_HOLD;
-            bar.peak_color = color(bar.levels[0] as u8, bar.levels[1] as u8);
+            bar.peak_color = color(
+                bar.levels[0].min(255.0) as u8,
+                bar.levels[1].min(255.0) as u8,
+            );
         } else if bar.hold > 0.0 {
             bar.hold -= step;
         } else {
-            bar.peak = (bar.peak - CAP_FALL * step as f32).max(0.0);
+            bar.peak = (bar.peak - CAP_FALL * TOP * step as f32).max(0.0);
         }
     }
 
     fn look(bar: &Bar, height: u32) -> Look {
-        let rows = |level: f32| (level.clamp(0.0, 255.0) * height as f32 / 255.0) as u32;
+        let rows = |level: f32| (level.clamp(0.0, TOP) / TOP * height as f32) as u32;
         let cap = rows(bar.peak);
         Look {
             heights: bar.levels.map(rows),
@@ -157,7 +194,9 @@ impl Default for Bars {
 
 impl Visualizer for Bars {
     fn window_len(&self, _width: u32, height: u32, sample_rate: f32) -> usize {
-        self.analyzer.window_len(height, sample_rate)
+        self.analyzer
+            .window_len(height, sample_rate)
+            .max(LowBand::window_len(sample_rate))
     }
 
     fn draw(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame) {
@@ -182,10 +221,7 @@ impl Visualizer for Bars {
             self.bars = vec![Bar::default(); n];
             self.painted = false;
         }
-        let bins = self.analyzer.bins(height);
-        let bin_hz = self.analyzer.bin_hz(height, samples.sample_rate);
-        self.bands.update(self.scale, n as u32, bins, bin_hz);
-        let [left, right] = self.analyzer.analyze(samples, height);
+        self.measure(samples, height, n);
 
         if !self.painted {
             frame.fill(frame.bounds(), [0, 0, 0]);
@@ -194,10 +230,10 @@ impl Visualizer for Bars {
                 bar.shown = Look::default();
             }
         }
-        // Neighboring bars that change are uploaded together when that wastes little.
-        let mut run: Option<Rect> = None;
+        // Neighboring bars that change are uploaded together when that wastes little: each run keeps the area that changed in it beside the rectangle around it.
+        let mut run: Option<(Rect, u64)> = None;
         for (i, bar) in self.bars.iter_mut().enumerate() {
-            let targets = [self.bands.level(i, left), self.bands.level(i, right)];
+            let targets = self.targets.get(i).copied().unwrap_or_default();
             Self::settle(bar, targets, step);
             let look = Self::look(bar, height);
             let changed = look.changed_rows(&bar.shown);
@@ -229,16 +265,18 @@ impl Visualizer for Bars {
                 height: hi - lo,
             };
             run = match run {
-                Some(r) if worth_merging(r, rect) => Some(union(r, rect)),
+                Some((r, changed)) if worth_merging(r, changed, rect) => {
+                    Some((union(r, rect), changed + area(rect)))
+                }
                 other => {
-                    if let Some(done) = other {
+                    if let Some((done, _)) = other {
                         frame.mark(done);
                     }
-                    Some(rect)
+                    Some((rect, area(rect)))
                 }
             };
         }
-        if let Some(done) = run {
+        if let Some((done, _)) = run {
             frame.mark(done);
         }
         self.painted = true;
@@ -287,14 +325,11 @@ impl Visualizer for Bars {
             self.bars = vec![Bar::default(); n];
             self.painted = false;
         }
-        let bins = self.analyzer.bins(height);
-        let bin_hz = self.analyzer.bin_hz(height, samples.sample_rate);
-        self.bands.update(self.scale, n as u32, bins, bin_hz);
-        let [left, right] = self.analyzer.analyze(samples, height);
+        self.measure(samples, height, n);
 
         let mut changed = !self.painted;
         for (i, bar) in self.bars.iter_mut().enumerate() {
-            let targets = [self.bands.level(i, left), self.bands.level(i, right)];
+            let targets = self.targets.get(i).copied().unwrap_or_default();
             Self::settle(bar, targets, step);
             let look = Self::look(bar, height);
             if look != bar.shown {
@@ -343,10 +378,13 @@ fn union(a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// Returns whether uploading `a` and `b` as one rectangle copies at most twice their area; each upload has a fixed cost, so a little waste is cheaper than many small uploads.
-fn worth_merging(a: Rect, b: Rect) -> bool {
-    let area = |r: Rect| u64::from(r.width) * u64::from(r.height);
-    area(union(a, b)) <= 2 * (area(a) + area(b))
+fn area(r: Rect) -> u64 {
+    u64::from(r.width) * u64::from(r.height)
+}
+
+/// Returns whether uploading `run`, in which `changed` pixels changed, and `b` as one rectangle copies at most twice the pixels that changed; each upload has a fixed cost, so a little waste is cheaper than many small uploads. Against the area of `run` rather than what changed in it, a run would grow ever more wasteful, to the whole width of the frame.
+fn worth_merging(run: Rect, changed: u64, b: Rect) -> bool {
+    area(union(run, b)) <= 2 * (changed + area(b))
 }
 
 #[cfg(test)]

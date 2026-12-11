@@ -9,7 +9,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use super::{SAMPLE_SCALE, Samples};
 
 /// The lowest frequency a logarithmic axis shows; hearing starts about here.
-const LOG_MIN_HZ: f64 = 20.0;
+pub(crate) const LOG_MIN_HZ: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scale {
@@ -36,6 +36,7 @@ pub(crate) struct Analyzer {
     spectra: [Vec<Complex<f32>>; 2],
     scratch: Vec<Complex<f32>>,
     levels: [Vec<u8>; 2],
+    fine: [Vec<f32>; 2],
 }
 
 impl Analyzer {
@@ -50,6 +51,7 @@ impl Analyzer {
             spectra: [Vec::new(), Vec::new()],
             scratch: Vec::new(),
             levels: [Vec::new(), Vec::new()],
+            fine: [Vec::new(), Vec::new()],
         }
     }
 
@@ -85,12 +87,16 @@ impl Analyzer {
         f64::from(rate) / (2 * nb_freq(self.bins(height))) as f64
     }
 
+    /// Returns the FFplay weight that turns a magnitude into a level, `sqrt(w * magnitude)`, for a window of `len` samples, scaled from it to the window of FFplay.
+    pub fn weight(&self, height: u32, len: usize) -> f64 {
+        let nb_freq = nb_freq(self.bins(height));
+        1.0 / (nb_freq as f64).sqrt() * (2 * nb_freq) as f64 / len as f64
+    }
+
     pub fn analyze(&mut self, samples: Samples<'_>, height: u32) -> &[Vec<u8>; 2] {
         let bins = self.bins(height) as usize;
-        let nb_freq = nb_freq(bins as u32);
         let len = self.window_len(height, samples.sample_rate);
-        // The FFplay weight, with magnitudes scaled from this window length to FFplay.
-        let w = 1.0 / (nb_freq as f64).sqrt() * (2 * nb_freq) as f64 / len as f64;
+        let w = self.weight(height, len);
         let key = Key {
             len,
             bins,
@@ -118,6 +124,27 @@ impl Analyzer {
         }
         LAST.with_borrow_mut(|last| last.keep(key, tails, &self.levels));
         &self.levels
+    }
+
+    /// Returns the levels of [`Analyzer::analyze`] before FFplay truncates them to whole numbers, and above 255 too, for visuals that place a level between pixels. They are not shared between layers.
+    pub fn analyze_fine(&mut self, samples: Samples<'_>, height: u32) -> &[Vec<f32>; 2] {
+        let bins = self.bins(height) as usize;
+        let len = self.window_len(height, samples.sample_rate);
+        let w = self.weight(height, len);
+        for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
+            self.transform(ch, channel, len);
+            let (Some(spectrum), Some(levels)) = (self.spectra.get(ch), self.fine.get_mut(ch))
+            else {
+                continue;
+            };
+            levels.clear();
+            levels.extend(spectrum.iter().take(bins).map(|&bin| {
+                let (re, im) = (f64::from(bin.re), f64::from(bin.im));
+                (w * (re * re + im * im).sqrt()).sqrt() as f32
+            }));
+            levels.resize(bins, 0.0);
+        }
+        &self.fine
     }
 
     fn plan(&mut self, len: usize) -> Arc<dyn RealToComplex<f32>> {
@@ -296,6 +323,21 @@ impl Bands {
                 (a + (b - a) * t).round() as u8
             }
             None => 0,
+        }
+    }
+
+    /// Returns what [`Bands::level`] returns, for levels that are not whole numbers.
+    pub fn value(&self, i: usize, levels: &[f32]) -> f32 {
+        let at = |bin: usize| levels.get(bin).copied().unwrap_or(0.0);
+        match self.spans.get(i) {
+            Some(&Span::Max(lo, hi)) => levels
+                .get(lo..hi)
+                .map_or(0.0, |span| span.iter().copied().fold(0.0, f32::max)),
+            Some(&Span::Blend(lo, t)) => {
+                let (a, b) = (at(lo), at((lo + 1).min(levels.len().saturating_sub(1))));
+                a + (b - a) * t
+            }
+            None => 0.0,
         }
     }
 }

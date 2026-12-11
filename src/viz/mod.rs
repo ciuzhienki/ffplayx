@@ -5,16 +5,24 @@
 mod bars;
 mod catch_up;
 mod frame;
+mod low_band;
 mod pacing;
+mod persistence;
+mod phosphor;
 mod rdft;
+mod reassigned;
 mod spectrum;
+mod vectorscope;
+mod windowed;
 
 pub use bars::Bars;
 pub use catch_up::CatchUp;
 pub use frame::{Frame, Rect, brightness_to_alpha};
 pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
+pub use persistence::Persistence;
 pub use rdft::Rdft;
-pub use spectrum::Scale;
+pub use reassigned::Reassigned;
+pub use vectorscope::Vectorscope;
 
 /// FFplay draws from 16-bit samples, so float samples are scaled to that range first.
 const SAMPLE_SCALE: f32 = 32768.0;
@@ -62,6 +70,11 @@ pub struct LayerStats {
 pub trait Visualizer {
     /// Returns how many recent samples per channel `draw` wants for a frame of `width` by `height` pixels at `sample_rate`.
     fn window_len(&self, width: u32, height: u32, sample_rate: f32) -> usize;
+
+    /// Returns the size of the frame to draw for a canvas of `width` by `height` pixels, which the canvas stretches to its size; a visual that redraws its whole picture each period draws fewer pixels.
+    fn frame_size(&self, width: u32, height: u32) -> (u32, u32) {
+        (width, height)
+    }
 
     /// Draws the latest audio into `frame`, `elapsed` seconds after the previous call.
     ///

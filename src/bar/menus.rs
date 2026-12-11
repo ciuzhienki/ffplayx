@@ -4,20 +4,10 @@ use crate::i18n::t;
 use crate::icons::{Icon, Svg};
 use crate::player::Player;
 use crate::speed;
-use crate::visual::{Visual, scale_name};
-use crate::viz::Scale;
+use crate::visual::{Group, Visual};
 use crate::widgets::{FileButton, Popup, fill, keep_focus};
 
-struct VisualRow {
-    visual: Visual,
-    on: bool,
-    /// The name, with the scale of the bars while they are on, for screen readers.
-    label: String,
-    /// The scale the bars use, for the row of the bars.
-    steps: Option<Option<Scale>>,
-}
-
-/// The visuals, which stay open so several can be chosen: a click turns the spectrogram on or off and steps the bars from off to linear to log. Below them, a switch makes videos show the visuals instead of their picture.
+/// The visuals, which stay open so one of each group can be chosen: a click shows a visual in place of the other of its group, or hides it. Below them, a switch makes videos show the visuals instead of their picture.
 #[component]
 pub(super) fn VisualMenu() -> Element {
     let player = use_context::<Player>();
@@ -25,52 +15,39 @@ pub(super) fn VisualMenu() -> Element {
     let on_videos = (player.visuals_on_videos)();
     // A video that shows its picture shows none of the visuals.
     let unused = (player.has_picture)() && !on_videos;
-    let rows: Vec<VisualRow> = Visual::ALL
+    let groups: Vec<(Group, Vec<(Visual, bool)>)> = Group::ALL
         .into_iter()
-        .map(|visual| {
-            let on = visuals.shown.contains(&visual);
-            let scale = (visual == Visual::Bars && on).then_some(visuals.bars_scale);
-            VisualRow {
-                visual,
-                on,
-                label: match scale {
-                    Some(scale) => t!(
-                        "{visual}, {scale}",
-                        visual = visual.name(),
-                        scale = scale_name(scale)
-                    ),
-                    None => visual.name().to_string(),
-                },
-                steps: (visual == Visual::Bars).then_some(scale),
-            }
+        .map(|group| {
+            let rows = Visual::ALL
+                .into_iter()
+                .filter(|v| v.group() == group)
+                .map(|v| (v, visuals.shown.contains(&v)))
+                .collect();
+            (group, rows)
         })
         .collect();
     rsx! {
         Popup { class: "visual-menu",
-            for row in rows {
-                button {
-                    class: "item",
-                    class: if unused { "unused" },
-                    role: "menuitemcheckbox",
-                    "aria-checked": row.on,
-                    "aria-label": "{row.label}",
-                    onmousedown: keep_focus,
-                    onclick: move |_| player.click_visual(row.visual),
-                    span { class: "tick",
-                        if row.on {
-                            Svg { icon: Icon::Check }
-                        }
-                    }
-                    span { class: "label", "{row.visual.name()}" }
-                    if let Some(scale) = row.steps {
-                        span { class: "steps", "aria-hidden": "true",
-                            for (option , name) in [(Scale::Linear, t!("Lin")), (Scale::Log, t!("Log"))] {
-                                span {
-                                    class: "step",
-                                    class: if scale == Some(option) { "lit" },
-                                    "{name}"
+            for (group , rows) in groups {
+                div {
+                    class: "kind {group.key()}",
+                    role: "group",
+                    "aria-label": group.name(),
+                    div { class: "heading", "aria-hidden": "true", {group.name()} }
+                    for (visual , on) in rows {
+                        button {
+                            class: "item {visual.key()}",
+                            class: if unused { "unused" },
+                            role: "menuitemradio",
+                            "aria-checked": on,
+                            onmousedown: keep_focus,
+                            onclick: move |_| player.click_visual(visual),
+                            span { class: "tick",
+                                if on {
+                                    Svg { icon: Icon::Check }
                                 }
                             }
+                            span { class: "label", "{visual.name()}" }
                         }
                     }
                 }

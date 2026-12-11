@@ -57,6 +57,11 @@ impl Frame {
         &self.pixels
     }
 
+    /// The RGBA bytes, row by row from the top, for a visual that redraws every pixel; the caller keeps each alpha opaque and marks what it changed.
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
+    }
+
     pub fn get(&self, x: u32, y: u32) -> [u8; 3] {
         let i = self.offset(x, y);
         match self.pixels.get(i..i + 3) {

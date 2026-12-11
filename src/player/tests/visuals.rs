@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::visual::Visual;
-use crate::viz::Scale;
 use ffplayx::engine::FrameQuery;
 
 fn ready(p: Player) -> bool {
@@ -11,10 +10,14 @@ fn ready(p: Player) -> bool {
 
 /// Asks the engine for a frame of visuals, as the page does on an animation frame, with the frame of the display that it estimates, if any.
 fn draw_with(p: Player, frame_ms: Option<f64>) {
+    draw_sized(p, frame_ms, (320, 180));
+}
+
+fn draw_sized(p: Player, frame_ms: Option<f64>, (width, height): (u32, u32)) {
     if let Some(engine) = p.engine.peek().as_ref() {
         engine.next_frame(FrameQuery {
-            width: 320,
-            height: 180,
+            width,
+            height,
             screen_height: 1080,
             show_video: false,
             prefer_yuv: false,
@@ -49,17 +52,14 @@ fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
         assert_eq!(p.shown_visuals(), [Visual::Spectrogram]);
         assert!(!p.picture_shown());
     });
-    // Bars go on with a linear scale, then a log one, then off.
+    // Bars go on, then off.
     h.act(|p| p.click_visual(Visual::Bars));
-    h.act(|p| {
-        assert_eq!(p.shown_visuals(), [Visual::Spectrogram, Visual::Bars]);
-        assert_eq!(p.visuals.peek().bars_scale, Scale::Linear);
-    });
+    h.act(|p| assert_eq!(p.shown_visuals(), [Visual::Spectrogram, Visual::Bars]));
     h.run_until("both layers are told", |p| {
         draw(p);
         let lines = section(p, "Visuals");
         lines.iter().any(|l| l.starts_with("spectrogram: "))
-            && lines.iter().any(|l| l.starts_with("bars (linear): "))
+            && lines.iter().any(|l| l.starts_with("bars: "))
             && lines.iter().any(|l| l.starts_with("spectrum of "))
             && lines
                 .iter()
@@ -76,8 +76,6 @@ fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
             "{lines:?}"
         );
     });
-    h.act(|p| p.click_visual(Visual::Bars));
-    h.act(|p| assert_eq!(p.visuals.peek().bars_scale, Scale::Log));
     h.act(|p| p.click_visual(Visual::Bars));
     h.act(|p| p.click_visual(Visual::Spectrogram));
     h.act(|p| assert!(p.shown_visuals().is_empty()));
@@ -99,6 +97,59 @@ fn visuals_switch_on_and_off_and_the_statistics_tell_of_them() {
     h.act(|p| p.click_visual(Visual::Bars));
     let next = h.act(|_| Player::new());
     h.act(|_| assert_eq!(next.visuals.peek().shown, [Visual::Bars]));
+}
+
+#[test]
+fn a_visual_takes_the_place_of_the_other_of_its_group() {
+    let mut h = Harness::new();
+    let tone = h.media.tone("tone.wav", 3.0);
+    h.add(vec![tone]);
+    h.run_until("tone ready", ready);
+    h.act(|p| p.click_visual(Visual::Bars));
+    h.act(|p| p.click_visual(Visual::Reassigned));
+    h.act(|p| p.click_visual(Visual::Persistence));
+    h.act(|p| {
+        assert_eq!(p.shown_visuals(), [Visual::Reassigned, Visual::Persistence]);
+    });
+    // On a large screen, the persistence spectrum draws a smaller picture, which its canvas stretches.
+    h.run_until("the new layers are told", |p| {
+        draw_sized(p, None, (1920, 1080));
+        let lines = section(p, "Visuals");
+        lines
+            .iter()
+            .any(|l| l.starts_with("reassigned: 1920x1080, "))
+            && lines
+                .iter()
+                .any(|l| l.starts_with("persistence: 960x540, "))
+            && !lines
+                .iter()
+                .any(|l| l.starts_with("spectrogram") || l.starts_with("bars"))
+    });
+    let next = h.act(|_| Player::new());
+    h.act(|_| assert_eq!(next.visuals.peek().format(), "reassigned,persistence"));
+
+    // Spectrogram and vectorscope likewise take the slots of their groups.
+    h.act(|p| p.click_visual(Visual::Spectrogram));
+    h.act(|p| p.click_visual(Visual::Vectorscope));
+    h.act(|p| {
+        assert_eq!(
+            p.shown_visuals(),
+            [Visual::Spectrogram, Visual::Vectorscope]
+        );
+    });
+    h.run_until("spectrogram and vectorscope are told", |p| {
+        draw_sized(p, None, (1920, 1080));
+        let lines = section(p, "Visuals");
+        lines
+            .iter()
+            .any(|l| l.starts_with("spectrogram: 1920x1080, "))
+            && lines
+                .iter()
+                .any(|l| l.starts_with("vectorscope: 960x540, "))
+            && !lines
+                .iter()
+                .any(|l| l.starts_with("reassigned") || l.starts_with("persistence"))
+    });
 }
 
 #[test]
