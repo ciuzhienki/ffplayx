@@ -1,5 +1,5 @@
 # TEMPLATE MANAGED
-# For the run of CI for a tag: the run of the same workflow that passed on the same commit for a push to a branch, which `mise run release` waits for before it tags, so that the run for the tag publishes what that run built and checked rather than check and build it all again. Its output run is the ID of that run, or empty without one, as for a tag pushed by hand before CI passed, when the run for the tag checks and builds everything itself. The job that calls it grants actions: read, which it needs to list the runs, as the job that downloads the artifacts of that run does.
+# For the run of CI for a tag: the run of the same workflow that passed on the same commit for a push to a branch, which `mise run release` waits for before it tags, so that the run for the tag publishes what that run built and checked rather than check and build it all again. Its output run is the ID of that run, or of the run whose packages that run took rather than build them, or empty without one, or where those have expired, as for a tag pushed by hand before CI passed, when the run for the tag checks and builds everything itself. The job that calls it grants actions: read, which it needs to list the runs, as the job that downloads the artifacts of that run does.
 name: Passed
 
 on:
@@ -16,7 +16,7 @@ jobs:
     permissions:
       actions: read
     outputs:
-      run: ${{ steps.run.outputs.run }}
+      run: ${{ steps.built.outputs.run }}
     steps:
       - id: run
         # GITHUB_WORKFLOW_REF names the workflow that calls this one, such as owner/repo/.github/workflows/ci.yml@refs/tags/v0.1.0; a tag such as v0.1.0 is a ref whose name starts with v, which no run for a branch has, as in scripts/release.
@@ -27,4 +27,16 @@ jobs:
           echo "run=$run" >>"$GITHUB_OUTPUT"
           [ -z "$run" ] || echo "::notice::CI passed on $GITHUB_SHA in run $run, whose artifacts this run publishes"
         env:
+          GH_TOKEN: ${{ github.token }}
+      # The run whose artifacts the tag publishes: that run, or the run that its artifact packages-from-<ID> names, which ci.yml of a packaging project uploads where main took the packages of that run rather than build them, while none of its artifacts has expired; else none, and the run for the tag builds everything itself.
+      - id: built
+        if: steps.run.outputs.run != ''
+        run: |
+          from=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" --jq '[.artifacts[].name | select(startswith("packages-from-")) | ltrimstr("packages-from-")][0] // ""') || from=-
+          [ -z "$from" ] || [ "$from" = - ] || [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$from/artifacts" --jq '[.artifacts[] | select(.expired)] | length' || echo 1)" = 0 ] || from=-
+          run=${from:-$RUN} && [ "$run" != - ] || run=
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          [ "$run" = "$RUN" ] || echo "::notice::run $RUN took its packages from run ${from#-}, which this run publishes, or builds everything where they are gone"
+        env:
+          RUN: ${{ steps.run.outputs.run }}
           GH_TOKEN: ${{ github.token }}

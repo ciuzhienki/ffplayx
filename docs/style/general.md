@@ -61,4 +61,5 @@ Maintain consistent top-level directories even in dedicated packaging or deploym
 - Keep a workflow to starting tasks and scripts, so that CI runs what a machine of your own runs, and the same on another service; leave in it only what each service does its own way, such as caches, secrets, and the files that pass between jobs.
 - Install what mise does not manage, such as the components and targets of Rust or the libraries of the system, through a script that a new machine runs too (e.g., `scripts/setup/fedora`).
 - Without a lock file, CI gets the latest tools, as a machine of your own does. A run that fails with no change to the project means that a tool changed, so fix the project rather than pin the tool.
+- Check each tree of files once. A run on the same files as one that passed, such as a pull request and then its merge, or a run of a schedule, skips the checks, and a machine of your own runs `ci` only where no CI does.
 - Publish only from the run of a tag, in a job after the one that checks. Put the tools that only CI needs, such as `sccache` or `goreleaser`, in `mise.runner.toml`, which mise adds where `MISE_ENV` is `runner`.

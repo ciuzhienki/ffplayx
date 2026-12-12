@@ -44,6 +44,8 @@ run = [
   { task = "build" },
   { task = "test" },
   { task = "coverage" },
+  # The tree that passed, from a clean working tree, which a release without CI on GitHub takes rather than run `ci` again on it.
+  '[[ -n $(git status --porcelain) ]] || git rev-parse -q --verify HEAD^{tree} >"$(git rev-parse --git-path ci-passed)" || true',
 ]
 
 # Format
@@ -133,8 +135,12 @@ description = "Check that every manifest has the version of the last release"
 run = "scripts/check/version"
 
 # Release
+[tasks.bump]
+description = "Set the next version from the conventional commits in every manifest and commit it, without running ci, which CI on GitHub runs, or a tag, which `release` makes"
+run = "scripts/release bump"
+
 [tasks.release]
-description = "Run ci, then set the next version from the conventional commits in every manifest, commit it, and tag it"
+description = "Wait until CI has passed on the commit on GitHub, or run ci in a project without it, then tag it with the version that `bump` committed, which publishes it"
 run = "scripts/release"
 
 # Build. A group fails without a task to match, so a hidden task that does nothing stands in for a project that adds none.

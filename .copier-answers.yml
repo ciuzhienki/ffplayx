@@ -1,10 +1,11 @@
 # TEMPLATE MANAGED
 # Copier writes this file.
-_commit: v0.1.2
+_commit: v0.2.0
 _src_path: https://github.com/ciuzhienki/template.git
 contributing: true
 deploy: true
-description: "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop."
+description: A lightweight, slightly geeky music and video player drawing FFplay's
+    live stereo spectrogram, on the web or desktop.
 dioxus: web
 github: true
 languages:

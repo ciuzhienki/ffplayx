@@ -18,10 +18,11 @@ if [[ -n $vocab ]]; then
   dir=$("$SCRIPTS/vale-styles")/config/vocabularies/$vocab
   mkdir -p "$dir"
   for list in accept reject; do
+    # Written only where it differs, so that a run of the same words writes nothing.
     if [[ -f .config/vale/$list.txt ]]; then
-      cp .config/vale/$list.txt "$dir/$list.txt"
-    else
-      rm -f "$dir/$list.txt"
+      cmp -s .config/vale/$list.txt "$dir/$list.txt" || cp .config/vale/$list.txt "$dir/$list.txt"
+    elif [[ -e $dir/$list.txt ]]; then
+      rm "$dir/$list.txt"
     fi
   done
 fi

@@ -27,10 +27,27 @@ jobs:
       actions: read
     uses: ./.github/workflows/passed.yml
 
+  # The tree of files of the run, and, but for a push, a run of this repository that passed check on the same tree, which scripts/ci-tree finds, so that a pull request or a run started by hand on files that passed does not check them again. A push always checks, as it builds the web app that a tag publishes. A job of its own, as the container of check has no `gh`, and a skipped check sets up no container.
+  tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      passed: ${{ steps.tree.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tree
+        run: scripts/ci-tree ${{ github.event_name == 'push' && '-m' || '' }} >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   check:
-    needs: passed
+    needs: [passed, tree]
     # `!cancelled()`, or the job is skipped with the one above, as in every run but that of a tag.
-    if: ${{ !cancelled() && !needs.passed.outputs.run }}
+    if: ${{ !cancelled() && !needs.passed.outputs.run && !needs.tree.outputs.passed }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:latest
     timeout-minutes: 90
@@ -78,6 +95,12 @@ jobs:
       - run: mise run init
       - run: mise run ci
       - run: mise run smoke
+      # The mark of the tree that passed, which scripts/ci-tree finds in the runs after this one.
+      - run: git rev-parse 'HEAD^{tree}' >"$RUNNER_TEMP/ci-passed"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-passed-${{ needs.tree.outputs.tree }}
+          path: ${{ runner.temp }}/ci-passed
       - run: sccache --show-stats
         if: always()
       - uses: actions/cache/save@v6

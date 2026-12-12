@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Checks that the Dioxus CLI has the minor version of the dioxus crate in Cargo.lock, since dx builds only the version that it is made for, and warns when the patch versions differ too, which dx reports as an error on every build that it still completes: mise installs the latest dx, which moves ahead of the lock file.
+# Checks that the Dioxus CLI has the minor version of the dioxus crate in Cargo.lock, since dx builds only the version that it is made for, and warns when the patch versions differ too, which dx reports as an error on every build that it still completes: mise installs the latest dx, which moves ahead of the lock file, and at times of the crate too.
 #
 # usage: check/dioxus
 set -euo pipefail
@@ -23,5 +23,11 @@ crate=$(awk '$0 == "name = \"dioxus\"" { getline; gsub(/version = |"/, ""); prin
 [[ -n $crate ]] || fail "Cargo.lock has no dioxus crate"
 [[ ${cli%.*} == "${crate%.*}" ]] ||
   fail "dx is $cli but the dioxus crate is $crate (hint: pin \"cargo:dioxus-cli\" = \"${crate%.*}\" in mise.toml)"
-[[ $cli == "$crate" ]] ||
-  log W "dx is $cli but the dioxus crate is $crate (hint: cargo update -p dioxus)"
+# dx can come out before the crate of the same version, which no update of the lock file finds until it does.
+if [[ $cli == "$crate" ]]; then
+  :
+elif [[ $(printf '%s\n' "$crate" "$cli" | sort -V | tail -n 1) == "$cli" ]]; then
+  log W "dx is $cli but the dioxus crate is $crate (hint: cargo update -p dioxus; while the crate has no release $cli, the error of dx changes nothing in the build)"
+else
+  log W "dx is $cli but the dioxus crate is $crate (hint: mise upgrade cargo:dioxus-cli)"
+fi
