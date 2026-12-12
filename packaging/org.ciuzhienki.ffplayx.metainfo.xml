@@ -14,8 +14,8 @@
       FFplayx is a lightweight, slightly geeky player of music and video that draws, as they
       play, the stereo spectrogram of FFplay:
       low pitches at the bottom, the left channel in red, the right in green, and sound from the
-      center in gray to white. Frequency bars, linear or logarithmic, can join it or take its
-      place.
+      center in gray to white. A reassigned spectrogram can take its place, and frequency bars,
+      a persistence spectrum, or a vectorscope can join it below or take its place.
     </p>
     <p>
       Around it is a full player: playlists of files, folders, M3U, and PLS, and web links;
@@ -32,6 +32,13 @@
   </screenshots>
   <launchable type="desktop-id">org.ciuzhienki.ffplayx.desktop</launchable>
   <url type="homepage">https://ffplayx.ciuzhienki.org</url>
+  <url type="bugtracker">https://github.com/ciuzhienki/ffplayx/issues</url>
+  <url type="vcs-browser">https://github.com/ciuzhienki/ffplayx</url>
+  <!-- The blue of the progress bar (the accent of the player), and a darker, muted one for the dark scheme; both stand out from the black of the icon, in front of which software centers show them. -->
+  <branding>
+    <color type="primary" scheme_preference="light">#5aa9ff</color>
+    <color type="primary" scheme_preference="dark">#2e598a</color>
+  </branding>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.2.0" date="2026-12-11"/>
