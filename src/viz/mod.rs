@@ -12,6 +12,7 @@ mod phosphor;
 mod rdft;
 mod reassigned;
 mod spectrum;
+mod stage;
 mod vectorscope;
 mod windowed;
 
@@ -22,6 +23,7 @@ pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
 pub use persistence::Persistence;
 pub use rdft::Rdft;
 pub use reassigned::Reassigned;
+pub use stage::{Blend, Layer, Stage, Update};
 pub use vectorscope::Vectorscope;
 
 /// FFplay draws from 16-bit samples, so float samples are scaled to that range first.
@@ -89,6 +91,11 @@ pub trait Visualizer {
 
     /// Sets the seconds of a column, or of a step of bars, as [`Cadence`] gives it once it knows the display; until then, 20 ms.
     fn set_period(&mut self, _period: f64) {}
+
+    /// Returns whether [`Visualizer::draw_bars`] draws this visual, which a target then paints as rectangles of gradients, rather than uploading the pixels of [`Visualizer::draw`].
+    fn draws_bars(&self) -> bool {
+        false
+    }
 
     /// Advances a bar visualizer without writing an RGBA [`Frame`] and fills `out` with the current lit bars. Returns `Some(true)` if the bars changed, `Some(false)` if unchanged, or `None` for pixel-based visualizers.
     fn draw_bars(

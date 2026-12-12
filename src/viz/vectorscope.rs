@@ -106,7 +106,8 @@ impl Vectorscope {
         let outer = (2.5 - d).clamp(0.0, 1.0) * GLOW_ALPHA;
         let v = core * (1.0 - inner) + inner;
         let v = v * (1.0 - outer) + outer;
-        (v * 255.0).round() as u8
+        // Rounded to the nearest, as `round` does for a value that is not negative, without its call to the C library.
+        (v * 255.0 + 0.5) as u8
     }
 
     /// Clips a segment to the frame expanded by [`MAX_DIST`] using Liang-Barsky in double precision so extreme samples cannot overflow or waste work off screen.
@@ -199,61 +200,58 @@ impl Vectorscope {
         let inv_len_sq = 1.0 / len_sq;
         let (x_min, x_max) = (x0.min(x1), x0.max(x1));
         let (y_min, y_max) = (y0.min(y1), y0.max(y1));
-
-        if dx.abs() >= dy.abs() {
-            let slope = dy / dx;
-            let span = MAX_DIST * (1.0 + slope * slope).sqrt();
-            let x_lo = floor_i32(x_min - MAX_DIST).max(0);
-            let x_hi = ceil_i32(x_max + MAX_DIST).min(w_max);
-            let y_bound_lo = y_min - MAX_DIST;
-            let y_bound_hi = y_max + MAX_DIST;
-            for x in x_lo..=x_hi {
-                let fx = x as f32;
-                let y_line = y0 + (fx - x0) * slope;
-                let y_lo = floor_i32((y_line - span).max(y_bound_lo)).max(0);
-                let y_hi = ceil_i32((y_line + span).min(y_bound_hi)).min(h_max);
-                let rx = fx - x0;
-                let rx_dx = rx * dx;
-                for y in y_lo..=y_hi {
-                    let ry = y as f32 - y0;
-                    let t = ((rx_dx + ry * dy) * inv_len_sq).clamp(0.0, 1.0);
-                    let px = rx - t * dx;
-                    let py = ry - t * dy;
-                    let d_sq = px * px + py * py;
-                    if d_sq < MAX_DIST_SQ
-                        && let Some(cell) = self.dist_sq.get_mut(y as usize * stride + x as usize)
-                    {
-                        *cell = cell.min(d_sq);
-                    }
+        let y_lo = floor_i32(y_min - MAX_DIST).max(0);
+        let y_hi = ceil_i32(y_max + MAX_DIST).min(h_max);
+        let (x_bound_lo, x_bound_hi) = (x_min - MAX_DIST, x_max + MAX_DIST);
+        // A row at a time, whatever the slope, so that the pixels of a row, which lie together in memory, are visited together, in a loop that the compiler turns into one on several pixels at once. Where the segment is across a row, the pixels near it are those within `span` of where it crosses.
+        let across = dy.abs() > 1e-3;
+        let slope = if across { dx / dy } else { 0.0 };
+        let span = MAX_DIST * (1.0 + slope * slope).sqrt();
+        for y in y_lo..=y_hi {
+            let fy = y as f32;
+            let (x_lo, x_hi) = if across {
+                let x_line = x0 + (fy - y0) * slope;
+                (
+                    floor_i32((x_line - span).max(x_bound_lo)).max(0),
+                    ceil_i32((x_line + span).min(x_bound_hi)).min(w_max),
+                )
+            } else {
+                (
+                    floor_i32(x_bound_lo).max(0),
+                    ceil_i32(x_bound_hi).min(w_max),
+                )
+            };
+            if x_lo > x_hi {
+                continue;
+            }
+            let ry = fy - y0;
+            let ry_dy = ry * dy;
+            let row = y as usize * stride;
+            let Some(cells) = self
+                .dist_sq
+                .get_mut(row + x_lo as usize..=row + x_hi as usize)
+            else {
+                continue;
+            };
+            let first = x_lo as f32 - x0;
+            let near = |rx: f32, cell: &mut f32| {
+                let t = ((rx * dx + ry_dy) * inv_len_sq).clamp(0.0, 1.0);
+                let (px, py) = (rx - t * dx, ry - t * dy);
+                let d_sq = px * px + py * py;
+                // A cell is at most `MAX_DIST_SQ`, so what lies beyond reach changes nothing.
+                *cell = cell.min(d_sq);
+            };
+            // Four pixels at a time, which the compiler turns into one operation each on four lanes; a row is a few pixels long, too short for a loop of any length to pay.
+            let (quads, rest) = cells.as_chunks_mut::<4>();
+            for (q, quad) in quads.iter_mut().enumerate() {
+                let at = first + (q * 4) as f32;
+                for (lane, cell) in quad.iter_mut().enumerate() {
+                    near(at + lane as f32, cell);
                 }
             }
-        } else {
-            let slope = dx / dy;
-            let span = MAX_DIST * (1.0 + slope * slope).sqrt();
-            let y_lo = floor_i32(y_min - MAX_DIST).max(0);
-            let y_hi = ceil_i32(y_max + MAX_DIST).min(h_max);
-            let x_bound_lo = x_min - MAX_DIST;
-            let x_bound_hi = x_max + MAX_DIST;
-            for y in y_lo..=y_hi {
-                let fy = y as f32;
-                let x_line = x0 + (fy - y0) * slope;
-                let x_lo = floor_i32((x_line - span).max(x_bound_lo)).max(0);
-                let x_hi = ceil_i32((x_line + span).min(x_bound_hi)).min(w_max);
-                let ry = fy - y0;
-                let ry_dy = ry * dy;
-                let row = y as usize * stride;
-                for x in x_lo..=x_hi {
-                    let rx = x as f32 - x0;
-                    let t = ((rx * dx + ry_dy) * inv_len_sq).clamp(0.0, 1.0);
-                    let px = rx - t * dx;
-                    let py = ry - t * dy;
-                    let d_sq = px * px + py * py;
-                    if d_sq < MAX_DIST_SQ
-                        && let Some(cell) = self.dist_sq.get_mut(row + x as usize)
-                    {
-                        *cell = cell.min(d_sq);
-                    }
-                }
+            let at = first + (quads.len() * 4) as f32;
+            for (lane, cell) in rest.iter_mut().enumerate() {
+                near(at + lane as f32, cell);
             }
         }
     }

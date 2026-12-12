@@ -129,10 +129,51 @@ impl Frame {
         }
     }
 
+    /// Like [`Frame::copy_rect`], with each pixel as [`brightness_to_alpha`] makes it, in one pass over the pixels rather than two.
+    pub fn copy_rect_overlay(&self, rect: Rect, out: &mut Vec<u8>) {
+        debug_assert!(rect.x + rect.width <= self.width && rect.y + rect.height <= self.height);
+        let stride = self.width as usize * 4;
+        let start = rect.x as usize * 4;
+        let len = rect.width as usize * 4;
+        out.clear();
+        out.resize(len * rect.height as usize, 0);
+        for (row, target) in (rect.y as usize..).zip(out.chunks_exact_mut(len.max(1))) {
+            let base = row * stride + start;
+            let Some(bytes) = self.pixels.get(base..base + len) else {
+                continue;
+            };
+            for (from, to) in bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(target.as_chunks_mut::<4>().0)
+            {
+                *to = overlay_pixel(*from);
+            }
+        }
+    }
+
     fn offset(&self, x: u32, y: u32) -> usize {
         debug_assert!(x < self.width && y < self.height);
         (y as usize * self.width as usize + x as usize) * 4
     }
+}
+
+/// `ceil(2^24 / max)` for each brightest channel `max`, and 0 for black, which then comes out transparent without a branch, which the branch predictor of a picture of lit and dark pixels mixed would often get wrong, and turns a division by it into a multiplication: with numerators below `2^16` and divisors below `2^8`, `n * RECIPROCALS[d] >> 24` is exactly `n / d`.
+static RECIPROCALS: [u32; 256] = reciprocals();
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in a constant, where `get_mut` is not available, and the index is below the length of the loop"
+)]
+const fn reciprocals() -> [u32; 256] {
+    let mut table = [0; 256];
+    let mut max = 1;
+    while max < 256 {
+        table[max] = (1u32 << 24).div_ceil(max as u32);
+        max += 1;
+    }
+    table
 }
 
 /// Makes each RGBA pixel as opaque as its brightest channel, keeping its color once composited, for drawing one picture over another.
@@ -140,16 +181,20 @@ impl Frame {
 /// Over a background `bg`, the result is `c + (1 - max(c)) * bg`, close to the `screen` blend's `c + (1 - c) * bg`: black adds nothing and bright parts cover. The output is not `premultiplied`, as canvas image data expects.
 pub fn brightness_to_alpha(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
-        let max = pixel[0].max(pixel[1]).max(pixel[2]);
-        if max == 0 {
-            pixel[3] = 0;
-            continue;
-        }
-        for c in &mut pixel[..3] {
-            *c = ((u16::from(*c) * 255 + u16::from(max) / 2) / u16::from(max)) as u8;
-        }
-        pixel[3] = max;
+        *pixel = overlay_pixel(*pixel);
     }
+}
+
+/// Returns `pixel` as [`brightness_to_alpha`] makes it.
+#[inline]
+fn overlay_pixel([r, g, b, _]: [u8; 4]) -> [u8; 4] {
+    let max = r.max(g).max(b);
+    // Rounded to the nearest, as `(c * 255 + max / 2) / max`, without a division for each channel, which is what costs most in a picture of hundreds of thousands of pixels.
+    // The product stays below `255.5 * 2^24`, so 32 bits hold it.
+    let reciprocal = RECIPROCALS.get(usize::from(max)).copied().unwrap_or(0);
+    let half = u32::from(max / 2);
+    let scale = |c: u8| (((u32::from(c) * 255 + half) * reciprocal) >> 24) as u8;
+    [scale(r), scale(g), scale(b), max]
 }
 
 #[cfg(test)]
@@ -169,6 +214,36 @@ mod tests {
             let shown = (f64::from(*c) * f64::from(alpha) / 255.0).round() as u8;
             assert!(shown.abs_diff(original) <= 1, "{shown} vs {original}");
         }
+    }
+
+    #[test]
+    fn the_reciprocal_gives_the_rounded_quotient_of_every_division() {
+        for max in 1..=255u16 {
+            for c in 0..=max {
+                let [scaled, ..] = overlay_pixel([c as u8, 0, max as u8, 255]);
+                let expected = (c * 255 + max / 2) / max;
+                assert_eq!(u16::from(scaled), expected, "{c} of {max}");
+            }
+        }
+    }
+
+    #[test]
+    fn copy_rect_overlay_is_a_copy_made_translucent() {
+        let mut frame = Frame::new(3, 2);
+        frame.set(1, 0, [40, 160, 80]);
+        frame.set(2, 1, [255, 255, 255]);
+        let rect = Rect {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 2,
+        };
+        let (mut copy, mut overlay) = (Vec::new(), Vec::new());
+        frame.copy_rect(rect, &mut copy);
+        brightness_to_alpha(&mut copy);
+        frame.copy_rect_overlay(rect, &mut overlay);
+        assert_eq!(overlay, copy);
+        assert_eq!(overlay.len(), 16);
     }
 
     #[test]

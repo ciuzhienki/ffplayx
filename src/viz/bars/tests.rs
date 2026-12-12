@@ -215,3 +215,10 @@ fn uploads_copy_at_most_twice_the_pixels_that_changed() {
         "{uploaded} uploaded for {changed} changed"
     );
 }
+
+#[test]
+fn bars_say_they_draw_rectangles_and_the_others_pixels() {
+    // The page paints a visual that does as a few rectangles a bar, rather than upload the pixels of its changes, which come in hundreds a frame.
+    assert!(Bars::new().draws_bars());
+    assert!(!Rdft::new().draws_bars());
+}

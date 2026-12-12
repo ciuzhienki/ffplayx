@@ -86,6 +86,10 @@ Devices often run at 48 kHz in arbitrary window sizes, whereas FFplay derives it
 
 Drawing in HiDPI device pixels sharpened single dark specks instead of matching SDL linear scaling, and CSS `mix-blend-mode: screen` dropped Chromium to 20 fps without a GPU. Drawing in CSS pixels and compositing overlays via `viz::brightness_to_alpha` keeps 60 fps while staying pixel-identical to FFplay.
 
+A spectrum of hundreds of bars changes in as many places a frame, and copying each place into its own `ImageData` for `putImageData` held the page to about a dozen frames a second. A visual that sets `Visualizer::draws_bars` hands over the rectangles of its bars instead, which the desktop script draws with `WebGL` and the page with a few gradient fills a bar, the same colors as the pixels. The pixels of the others change in one place a frame, and stay as they were.
+
+The desktop player and the page step the visuals alike: lock the columns to the display, fit each layer, read the audio once for the columns that are due, and draw each layer from it, step by step after a stall. `viz::Stage` does all that for both, and each target only reads the audio and shows what `viz::Layer::update` says changed, so that a fix to the beat is made once.
+
 Browsers allow one Web Audio source per media element, resizing a canvas resets the spectrogram, and moving `<video>` into a Document PiP window breaks `dioxus` event delegation. Keeping one `<video>` beneath floating panels and painting frames onto a PiP canvas avoids all three.
 
 On desktop, pushing frames through `document::eval` requires base64 encoding and can queue backpressure behind slow paints. Pulling raw `ArrayBuffer` payloads from `use_asset_handler` on `requestAnimationFrame` avoids serialization overhead and skips unchanged frames with HTTP 204.

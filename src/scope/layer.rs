@@ -1,80 +1,219 @@
 //! One visualizer drawn on its own canvas.
 
 use wasm_bindgen::{Clamped, JsCast, JsValue};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement, ImageData, Window};
+use web_sys::{
+    CanvasGradient, CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement, ImageData,
+    Window,
+};
 
-use crate::viz::{Frame, Visualizer, brightness_to_alpha};
+use crate::viz::Blend;
 
-pub(super) struct Layer {
-    pub(super) key: String,
-    pub(super) order: usize,
+/// The height of a peak marker in rows, as [`Bars`](crate::viz::Bars) draws it.
+const CAP_ROWS: f64 = 2.0;
+
+/// What the page keeps with a layer of [`crate::viz::Stage`]: its canvas, and what it needs to draw on it.
+pub(super) struct Canvas {
     pub(super) canvas: HtmlCanvasElement,
-    pub(super) context: CanvasRenderingContext2d,
-    pub(super) visualizer: Box<dyn Visualizer>,
-    pub(super) frame: Frame,
-    pub(super) scratch: Vec<u8>,
-    /// The blend the canvas pixels were uploaded with; `None` before the first upload.
-    pub(super) blend: Option<Blend>,
+    context: CanvasRenderingContext2d,
+    /// The bytes of the rectangle that is uploaded.
+    scratch: Vec<u8>,
+    gradients: Option<Gradients>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Blend {
-    Opaque,
-    /// Brightness becomes opacity.
-    Overlay,
+pub(super) type Layer = crate::viz::Layer<Canvas>;
+
+impl Canvas {
+    pub(super) fn new(canvas: HtmlCanvasElement, context: CanvasRenderingContext2d) -> Self {
+        Self {
+            canvas,
+            context,
+            scratch: Vec::new(),
+            gradients: None,
+        }
+    }
 }
 
-impl Layer {
-    /// Matches the frame to the canvas size in CSS pixels, or the smaller size that the visualizer draws for it, which the canvas stretches; a hidden canvas gets an empty frame.
-    ///
-    /// FFplay draws in logical pixels and SDL scales the picture to a HiDPI screen with linear filtering, which softens single dark pixels. Drawing in CSS pixels and letting the browser scale the canvas gives the same look; device pixels show sharp specks.
-    ///
-    /// Returns whether the size changed, which restarts the visualizer.
-    pub(super) fn fit(&mut self) -> bool {
-        let shown = (
-            self.canvas.client_width().max(0) as u32,
-            self.canvas.client_height().max(0) as u32,
-        );
-        let (width, height) = if shown.0 == 0 || shown.1 == 0 {
-            (0, 0)
-        } else {
-            self.visualizer.frame_size(shown.0, shown.1)
-        };
-        if (width, height) == (self.frame.width(), self.frame.height()) {
-            return false;
-        }
-        self.canvas.set_width(width);
-        self.canvas.set_height(height);
-        self.frame.resize(width, height);
-        self.visualizer.reset();
-        true
-    }
+/// The ramps of brightness from the bottom of the canvas to its top, one a color of bar, for a canvas `height` pixels tall.
+struct Gradients {
+    height: u32,
+    blend: Blend,
+    both: CanvasGradient,
+    left: CanvasGradient,
+    right: CanvasGradient,
+}
 
-    pub(super) fn restart(&mut self) {
-        self.frame.resize(self.frame.width(), self.frame.height());
-        self.visualizer.reset();
+/// Matches the layer to its canvas, the size that it has on the page in CSS pixels, or the smaller size that the visualizer draws for it, which the canvas stretches; a hidden canvas gets none.
+///
+/// FFplay draws in logical pixels and SDL scales the picture to a HiDPI screen with linear filtering, which softens single dark pixels. Drawing in CSS pixels and letting the browser scale the canvas gives the same look; device pixels show sharp specks.
+///
+/// Returns whether the size changed, which restarts the layer.
+pub(super) fn fit(layer: &mut Layer) -> bool {
+    let canvas = &layer.target.canvas;
+    let shown = (
+        canvas.client_width().max(0) as u32,
+        canvas.client_height().max(0) as u32,
+    );
+    if !layer.fit(shown.0, shown.1) {
+        return false;
     }
+    let (width, height) = layer.size();
+    layer.target.canvas.set_width(width);
+    layer.target.canvas.set_height(height);
+    true
+}
 
-    pub(super) fn present(&mut self, blend: Blend) -> Result<bool, JsValue> {
-        // A layer whose blend changed must upload all of its pixels again.
-        if self.blend.replace(blend) != Some(blend) {
-            self.frame.mark(self.frame.bounds());
+/// Shows what changed in the layer since the last time, as it is joined to the layers below by `blend`.
+pub(super) fn present(layer: &mut Layer, blend: Blend) -> Result<(), JsValue> {
+    let update = layer.update(blend);
+    if update.is_empty() {
+        return Ok(());
+    }
+    let (width, height) = layer.size();
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    let (w, h) = (f64::from(width), f64::from(height));
+    if layer.draws_bars() {
+        return paint_bars(layer, blend, (w, h));
+    }
+    let ctx = &layer.target.context;
+    if update.clear {
+        clear(ctx, blend, (w, h));
+    }
+    for &rect in &update.rects {
+        blend.copy_rect(&layer.frame, rect, &mut layer.target.scratch);
+        let image = ImageData::new_with_u8_clamped_array_and_sh(
+            Clamped(&layer.target.scratch),
+            rect.width,
+            rect.height,
+        )?;
+        ctx.put_image_data(&image, f64::from(rect.x), f64::from(rect.y))?;
+    }
+    Ok(())
+}
+
+/// Makes the canvas black, or, over another, clear.
+fn clear(ctx: &CanvasRenderingContext2d, blend: Blend, (w, h): (f64, f64)) {
+    match blend {
+        Blend::Opaque => {
+            ctx.set_fill_style_str("#000");
+            ctx.fill_rect(0.0, 0.0, w, h);
         }
-        let dirty = self.frame.take_dirty();
-        for &rect in &dirty {
-            self.frame.copy_rect(rect, &mut self.scratch);
-            if blend == Blend::Overlay {
-                brightness_to_alpha(&mut self.scratch);
+        Blend::Overlay => ctx.clear_rect(0.0, 0.0, w, h),
+    }
+}
+
+/// Paints the bars over a black or clear canvas, from ramps that stretch over its whole height, so that every row of a bar is as bright as it is high, whatever the bar: a few rectangles a bar, and no pixels to upload.
+fn paint_bars(layer: &mut Layer, blend: Blend, (w, h): (f64, f64)) -> Result<(), JsValue> {
+    let height = layer.size().1;
+    let target = &mut layer.target;
+    let ctx = &target.context;
+    let ramps = match &mut target.gradients {
+        Some(g) if g.height == height && g.blend == blend => g,
+        slot => slot.insert(Gradients::new(ctx, height, blend)?),
+    };
+    clear(ctx, blend, (w, h));
+    let top = |rows: u16| h - f64::from(rows).min(h);
+    // Where both channels reach.
+    ctx.set_fill_style_canvas_gradient(&ramps.both);
+    for bar in &layer.bars {
+        let shared = bar.left_height.min(bar.right_height);
+        if shared > 0 {
+            ctx.fill_rect(
+                f64::from(bar.x),
+                top(shared),
+                f64::from(bar.width),
+                h - top(shared),
+            );
+        }
+    }
+    // Above it, where only one does.
+    for (ramp, left) in [(&ramps.left, true), (&ramps.right, false)] {
+        ctx.set_fill_style_canvas_gradient(ramp);
+        for bar in &layer.bars {
+            let (own, other) = if left {
+                (bar.left_height, bar.right_height)
+            } else {
+                (bar.right_height, bar.left_height)
+            };
+            if own > other {
+                ctx.fill_rect(
+                    f64::from(bar.x),
+                    top(own),
+                    f64::from(bar.width),
+                    top(other) - top(own),
+                );
             }
-            let image = ImageData::new_with_u8_clamped_array_and_sh(
-                Clamped(&self.scratch),
-                rect.width,
-                rect.height,
-            )?;
-            self.context
-                .put_image_data(&image, f64::from(rect.x), f64::from(rect.y))?;
         }
-        Ok(!dirty.is_empty())
+    }
+    // The peak markers, each in its own color, set again only where it changes.
+    let mut last = None;
+    for bar in &layer.bars {
+        if bar.cap_row == 0 {
+            continue;
+        }
+        let bottom = top(bar.cap_row);
+        let [r, g, b] = bar.cap_rgb;
+        if blend == Blend::Overlay && r.max(g).max(b) == 0 {
+            continue;
+        }
+        if last != Some(bar.cap_rgb) {
+            last = Some(bar.cap_rgb);
+            ctx.set_fill_style_str(&cap_style(bar.cap_rgb, blend));
+        }
+        let start = (bottom - CAP_ROWS).max(0.0);
+        ctx.fill_rect(
+            f64::from(bar.x),
+            start,
+            f64::from(bar.width),
+            bottom - start,
+        );
+    }
+    Ok(())
+}
+
+impl Gradients {
+    /// Returns the ramps for a canvas `height` tall: black at the bottom to the full color at the top, or the full color from clear to opaque, for a layer over another. The color of a bar of one channel is the one [`brightness_to_alpha`] gives it.
+    fn new(ctx: &CanvasRenderingContext2d, height: u32, blend: Blend) -> Result<Self, JsValue> {
+        let make = |[r, g, b]: [u8; 3]| -> Result<CanvasGradient, JsValue> {
+            let ramp = ctx.create_linear_gradient(0.0, f64::from(height), 0.0, 0.0);
+            match blend {
+                Blend::Opaque => {
+                    ramp.add_color_stop(0.0, "rgb(0,0,0)")?;
+                    ramp.add_color_stop(1.0, &format!("rgb({r},{g},{b})"))?;
+                }
+                Blend::Overlay => {
+                    ramp.add_color_stop(0.0, &format!("rgba({r},{g},{b},0)"))?;
+                    ramp.add_color_stop(1.0, &format!("rgba({r},{g},{b},1)"))?;
+                }
+            }
+            Ok(ramp)
+        };
+        Ok(Self {
+            height,
+            blend,
+            both: make([255, 255, 255])?,
+            left: make([255, 0, 128])?,
+            right: make([0, 255, 128])?,
+        })
+    }
+}
+
+/// Returns the fill of a peak marker of `rgb`: as it is, or, over another layer, as bright as opaque as its brightest channel, which [`brightness_to_alpha`] does for pixels.
+fn cap_style([r, g, b]: [u8; 3], blend: Blend) -> String {
+    match blend {
+        Blend::Opaque => format!("rgb({r},{g},{b})"),
+        Blend::Overlay => {
+            let max = u16::from(r.max(g).max(b)).max(1);
+            let norm = |c: u8| (u16::from(c) * 255 + max / 2) / max;
+            format!(
+                "rgba({},{},{},{})",
+                norm(r),
+                norm(g),
+                norm(b),
+                f64::from(max) / 255.0
+            )
+        }
     }
 }
 
@@ -140,9 +279,15 @@ impl Mix {
             }
             return Ok(());
         }
-        for layer in layers.iter().filter(|l| l.frame.width() > 0) {
+        for layer in layers.iter().filter(|l| l.size().0 > 0) {
             self.context
-                .draw_image_with_html_canvas_element_and_dw_and_dh(&layer.canvas, 0.0, 0.0, w, h)?;
+                .draw_image_with_html_canvas_element_and_dw_and_dh(
+                    &layer.target.canvas,
+                    0.0,
+                    0.0,
+                    w,
+                    h,
+                )?;
         }
         Ok(())
     }

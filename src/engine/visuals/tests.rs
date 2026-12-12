@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::engine::payload::{FRAME_KIND_VIDEO, LAYER_MODE_BARS_OPAQUE, LAYER_MODE_RECTS};
-use crate::viz::{Bars, Rdft};
+use crate::viz::{Bars, Frame, Rdft, Samples};
 
 const QUERY: FrameQuery = FrameQuery {
     width: 320,

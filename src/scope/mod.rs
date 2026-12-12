@@ -11,14 +11,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::noted::OrNote;
-use crate::viz::{Cadence, CatchUp, DrawStats, Frame, FrameClock, LayerStats, Samples, Visualizer};
+use crate::viz::{Blend, DrawStats, FrameClock, Stage, Visualizer};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     Event, EventTarget, HtmlCanvasElement, HtmlMediaElement, HtmlVideoElement, ResizeObserver,
 };
 
-use layer::{Blend, Layer, Mix, context_2d};
+use layer::{Canvas, Layer, Mix, context_2d};
 use schedule::{FrameCallback, Pending, schedule, schedule_immediate, schedule_video_frame};
 use tap::Tap;
 
@@ -46,11 +46,8 @@ impl Scope {
         let state = Rc::new(RefCell::new(State {
             tap: Tap::new(media)?,
             media: media.clone(),
-            layers: Vec::new(),
-            left: Vec::new(),
-            right: Vec::new(),
+            stage: Stage::default(),
             last_time: None,
-            cadence: Cadence::default(),
             clock: FrameClock::default(),
             mix: None,
             on_error: None,
@@ -166,34 +163,17 @@ impl Scope {
         key: &str,
         order: usize,
         canvas: HtmlCanvasElement,
-        mut visualizer: Box<dyn Visualizer>,
+        visualizer: Box<dyn Visualizer + Send>,
     ) -> Result<(), JsValue> {
         let context = context_2d(&canvas)?;
-        visualizer.set_period(self.state.borrow().cadence.period());
-        let layer = Layer {
-            key: key.to_string(),
-            order,
-            canvas,
-            context,
-            visualizer,
-            frame: Frame::default(),
-            scratch: Vec::new(),
-            blend: None,
-        };
-        self.resized.0.observe(&layer.canvas);
+        let layer = Layer::new(key, order, visualizer, Canvas::new(canvas, context));
+        self.resized.0.observe(&layer.target.canvas);
+        let new = layer.target.canvas.clone();
+        let old = self.state.borrow_mut().stage.set_layer(layer);
+        if let Some(old) = old
+            && old.target.canvas != new
         {
-            let mut state = self.state.borrow_mut();
-            match state.layers.iter_mut().find(|l| l.key == key) {
-                Some(existing) => {
-                    let old = std::mem::replace(existing, layer);
-                    if old.canvas != existing.canvas {
-                        self.resized.0.unobserve(&old.canvas);
-                    }
-                }
-                None => state.layers.push(layer),
-            }
-            state.layers.sort_by_key(|l| l.order);
-            state.cadence.reset();
+            self.resized.0.unobserve(&old.target.canvas);
         }
         self.wake();
         Ok(())
@@ -201,20 +181,15 @@ impl Scope {
 
     /// Draws the spectrum of every layer for `rate`; `None` uses the rate of the audio.
     pub fn set_reference_rate(&self, rate: Option<f32>) {
-        for layer in &mut self.state.borrow_mut().layers {
-            layer.visualizer.set_reference_rate(rate);
-        }
+        self.state.borrow_mut().stage.set_reference_rate(rate);
     }
 
     pub fn remove_layer(&self, key: &str) {
-        {
-            let mut state = self.state.borrow_mut();
-            if let Some(i) = state.layers.iter().position(|l| l.key == key) {
-                let layer = state.layers.remove(i);
-                self.resized.0.unobserve(&layer.canvas);
-                layer.canvas.set_width(0);
-                layer.canvas.set_height(0);
-            }
+        let removed = self.state.borrow_mut().stage.remove_layer(key);
+        if let Some(layer) = removed {
+            self.resized.0.unobserve(&layer.target.canvas);
+            layer.target.canvas.set_width(0);
+            layer.target.canvas.set_height(0);
         }
         self.wake();
     }
@@ -224,25 +199,14 @@ impl Scope {
         let sample_rate = state.tap.sample_rate();
         DrawStats {
             sample_rate,
-            layers: state
-                .layers
-                .iter()
-                .map(|l| LayerStats {
-                    key: l.key.clone(),
-                    width: l.frame.width(),
-                    height: l.frame.height(),
-                    window: l
-                        .visualizer
-                        .window_len(l.frame.width(), l.frame.height(), sample_rate),
-                })
-                .collect(),
+            layers: state.stage.layer_stats(sample_rate),
             draw_ms: state.draw_ms,
-            column: (state.cadence.period(), state.cadence.frames()),
+            column: (state.stage.cadence.period(), state.stage.cadence.frames()),
         }
     }
 
     pub fn has_layer(&self, key: &str) -> bool {
-        self.state.borrow().layers.iter().any(|l| l.key == key)
+        self.state.borrow().stage.has_layer(key)
     }
 
     /// Resumes audio processing; call it from a user gesture such as a click or a drop.
@@ -259,11 +223,8 @@ impl Scope {
     pub fn restart(&self) {
         {
             let mut state = self.state.borrow_mut();
-            for layer in &mut state.layers {
-                layer.restart();
-            }
+            state.stage.restart();
             state.last_time = None;
-            state.cadence.reset();
         }
         self.wake();
     }
@@ -307,7 +268,7 @@ impl Scope {
             pending.cancel();
         }
         let state = self.state.borrow();
-        if state.layers.is_empty() && state.mix.is_none() {
+        if state.stage.layers.is_empty() && state.mix.is_none() {
             return Ok(());
         }
         let preferred = state.mix_window();
@@ -344,7 +305,7 @@ fn wake_loop(
 ) {
     let preferred = {
         let st = state.borrow();
-        if st.layers.is_empty() && st.mix.is_none() {
+        if st.stage.layers.is_empty() && st.mix.is_none() {
             return;
         }
         st.mix_window()
@@ -372,11 +333,8 @@ fn now() -> f64 {
 struct State {
     tap: Tap,
     media: HtmlMediaElement,
-    layers: Vec<Layer>,
-    left: Vec<f32>,
-    right: Vec<f32>,
+    stage: Stage<Canvas>,
     last_time: Option<f64>,
-    cadence: Cadence,
     /// The frame of the display, from the time between ticks, which come on animation frames, which columns lock to.
     clock: FrameClock,
     mix: Option<Mix>,
@@ -389,69 +347,30 @@ struct State {
 impl State {
     fn tick(&mut self, now: f64) {
         let playing = !self.media.paused() && !self.media.ended();
-        let elapsed = if playing && !self.layers.is_empty() {
+        let elapsed = if playing && !self.stage.layers.is_empty() {
             self.last_time
                 .replace(now)
                 .map_or(0.0, |last| (now - last).max(0.0) / 1000.0)
         } else {
             self.last_time = None;
-            self.cadence.reset();
+            self.stage.cadence.reset();
             0.0
         };
         self.clock.push(elapsed);
-        if self.cadence.lock(self.clock.frame()) {
-            let period = self.cadence.period();
-            for layer in &mut self.layers {
-                layer.visualizer.set_period(period);
-            }
-        }
-        let mut restarted = false;
-        for layer in &mut self.layers {
-            restarted |= layer.fit();
-        }
-        // A restarted visualizer waits a whole period, and the cadence must not run ahead of it.
-        if restarted {
-            self.cadence.reset();
-        }
+        self.stage.lock(self.clock.frame());
+        self.stage.fit(layer::fit);
         // FFplay freezes the picture while paused; skip audio reads between columns.
-        if playing
-            && !self.layers.is_empty()
-            && let Some(columns) = self.cadence.advance(elapsed)
-        {
+        if playing {
             let sample_rate = self.tap.sample_rate();
-            let lens: Vec<usize> = self
-                .layers
-                .iter()
-                .map(|l| {
-                    l.visualizer
-                        .window_len(l.frame.width(), l.frame.height(), sample_rate)
-                })
-                .collect();
-            let longest = lens.iter().copied().max().unwrap_or(0);
-            let plan = CatchUp::new(columns, self.cadence.period(), sample_rate);
-            self.tap
-                .read(plan.read_len(longest), &mut self.left, &mut self.right);
-            for (end, advance) in plan.steps(self.left.len()) {
-                for (layer, &len) in self.layers.iter_mut().zip(&lens) {
-                    let start = end.saturating_sub(len);
-                    let (Some(left), Some(right)) =
-                        (self.left.get(start..end), self.right.get(start..end))
-                    else {
-                        continue;
-                    };
-                    let samples = Samples {
-                        left,
-                        right,
-                        sample_rate,
-                    };
-                    layer.visualizer.draw(samples, advance, &mut layer.frame);
-                }
-            }
+            let tap = &self.tap;
+            self.stage.step(elapsed, sample_rate, |len, left, right| {
+                tap.read(len, left, right);
+            });
         }
         let mut failure = None;
-        for (i, layer) in self.layers.iter_mut().enumerate() {
+        for (i, layer) in self.stage.layers.iter_mut().enumerate() {
             let blend = if i > 0 { Blend::Overlay } else { Blend::Opaque };
-            if let Err(err) = layer.present(blend) {
+            if let Err(err) = layer::present(layer, blend) {
                 failure = Some(err);
             }
         }
@@ -481,7 +400,7 @@ impl State {
 
     fn compose(&self) -> Result<(), JsValue> {
         match &self.mix {
-            Some(mix) => mix.compose(&self.layers),
+            Some(mix) => mix.compose(&self.stage.layers),
             None => Ok(()),
         }
     }

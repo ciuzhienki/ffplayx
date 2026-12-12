@@ -297,6 +297,10 @@ impl Visualizer for Bars {
         }
     }
 
+    fn draws_bars(&self) -> bool {
+        true
+    }
+
     fn draw_bars(
         &mut self,
         width: u32,

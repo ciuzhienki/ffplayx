@@ -2,7 +2,7 @@
 
 use ffmpeg_next as ffmpeg;
 
-use crate::viz::{BarSlice, Frame, Rect, brightness_to_alpha};
+use crate::viz::{BarSlice, Blend, Frame, Rect};
 
 /// Payload kind byte signaling that playback is paused or stopped so the webview can park its loop.
 pub const FRAME_KIND_IDLE: u8 = 0;
@@ -115,7 +115,7 @@ pub(crate) fn pack_rects_layer(
     width: u32,
     height: u32,
     clear: bool,
-    overlay: bool,
+    blend: Blend,
     frame: &Frame,
     dirty: &[Rect],
     scratch: &mut Vec<u8>,
@@ -128,10 +128,7 @@ pub(crate) fn pack_rects_layer(
     let count = u16::try_from(dirty.len()).unwrap_or(u16::MAX);
     payload.extend_from_slice(&count.to_le_bytes());
     for &rect in dirty.iter().take(usize::from(count)) {
-        frame.copy_rect(rect, scratch);
-        if overlay {
-            brightness_to_alpha(scratch);
-        }
+        blend.copy_rect(frame, rect, scratch);
         payload.extend_from_slice(&rect.x.to_le_bytes());
         payload.extend_from_slice(&rect.y.to_le_bytes());
         payload.extend_from_slice(&rect.width.to_le_bytes());
@@ -253,7 +250,7 @@ mod tests {
             4,
             2,
             false,
-            false,
+            Blend::Opaque,
             &frame,
             &[rect],
             &mut scratch,
@@ -264,7 +261,17 @@ mod tests {
         assert_eq!(&out[29..], [0, 100, 200, 255, 0, 0, 0, 255]);
 
         out.clear();
-        pack_rects_layer(&mut out, 3, 4, 2, true, true, &frame, &[rect], &mut scratch);
+        pack_rects_layer(
+            &mut out,
+            3,
+            4,
+            2,
+            true,
+            Blend::Overlay,
+            &frame,
+            &[rect],
+            &mut scratch,
+        );
         assert_eq!(out[10], 1);
         assert_eq!(&out[29..], [0, 128, 255, 200, 0, 0, 0, 0]);
     }

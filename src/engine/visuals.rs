@@ -4,9 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::viz::{
-    BarSlice, Cadence, CatchUp, Frame, LayerStats, Rdft, Samples, Visualizer, wait_ms_until,
-};
+use crate::viz::{Blend, LayerStats, Rdft, Stage, Visualizer, wait_ms_until};
 
 use super::audio::SampleTap;
 
@@ -21,62 +19,13 @@ struct VideoPicture {
     payload: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Blend {
-    Opaque,
-    Overlay,
-}
-
-struct Layer {
-    key: String,
-    order: usize,
-    width: u32,
-    height: u32,
-    visualizer: Box<dyn Visualizer + Send>,
-    frame: Frame,
-    scratch: Vec<u8>,
-    bars: Vec<BarSlice>,
-    uses_bars: bool,
-    bars_dirty: bool,
-    blend: Option<Blend>,
-    needs_clear: bool,
-}
-
-impl Layer {
-    /// Matches the frame to a canvas of `width` by `height` pixels, at the size the visualizer draws for it. Returns whether the size changed, which restarts the visualizer.
-    fn fit(&mut self, width: u32, height: u32) -> bool {
-        let size = if width == 0 || height == 0 {
-            (0, 0)
-        } else {
-            self.visualizer.frame_size(width, height)
-        };
-        if size == (self.width, self.height) {
-            return false;
-        }
-        (self.width, self.height) = size;
-        self.restart();
-        true
-    }
-
-    fn restart(&mut self) {
-        if !self.uses_bars && self.frame.width() > 0 {
-            self.frame.resize(self.width, self.height);
-            self.frame.take_dirty();
-        }
-        self.bars.clear();
-        self.bars_dirty = false;
-        self.visualizer.reset();
-        self.needs_clear = true;
-    }
-}
+/// What the desktop keeps with each layer: the bytes of a rectangle, which it packs as it copies them.
+type Layer = crate::viz::Layer<Vec<u8>>;
 
 #[derive(Default)]
 struct LayersState {
-    layers: Vec<Layer>,
-    left: Vec<f32>,
-    right: Vec<f32>,
+    stage: Stage<Vec<u8>>,
     last_tick: Option<Tick>,
-    cadence: Cadence,
     /// Where the window of the last draw ended in the tap, which the next does not go back from.
     audio_end: u64,
 }
@@ -122,7 +71,7 @@ impl VisualHost {
         self.layers
             .lock()
             .map_or((Rdft::DEFAULT_PERIOD, None), |s| {
-                (s.cadence.period(), s.cadence.frames())
+                (s.stage.cadence.period(), s.stage.cadence.frames())
             })
     }
 
@@ -146,17 +95,13 @@ impl VisualHost {
         if prev != height
             && let Ok(mut state) = self.layers.lock()
         {
-            for layer in &mut state.layers {
-                layer.visualizer.set_reference_height(Some(height));
-            }
+            state.stage.set_reference_height(Some(height));
         }
     }
 
     pub(crate) fn set_reference_rate(&self, rate: Option<f32>) {
         if let Ok(mut state) = self.layers.lock() {
-            for layer in &mut state.layers {
-                layer.visualizer.set_reference_rate(rate);
-            }
+            state.stage.set_reference_rate(rate);
         }
     }
 
@@ -221,65 +166,31 @@ impl VisualHost {
         let Ok(mut state) = self.layers.lock() else {
             return;
         };
-        visualizer.set_period(state.cadence.period());
-        let layer = Layer {
-            key: key.to_string(),
-            order,
-            width: 0,
-            height: 0,
-            visualizer,
-            frame: Frame::default(),
-            scratch: Vec::new(),
-            bars: Vec::new(),
-            uses_bars: false,
-            bars_dirty: false,
-            blend: None,
-            needs_clear: true,
-        };
-        if let Some(existing) = state.layers.iter_mut().find(|l| l.key == key) {
-            *existing = layer;
-        } else {
-            state.layers.push(layer);
-        }
-        state.layers.sort_by_key(|l| l.order);
-        state.cadence.reset();
+        state
+            .stage
+            .set_layer(Layer::new(key, order, visualizer, Vec::new()));
     }
 
     pub(crate) fn remove_layer(&self, key: &str) {
         if let Ok(mut state) = self.layers.lock() {
-            state.layers.retain(|l| l.key != key);
+            state.stage.remove_layer(key);
         }
     }
 
     pub(crate) fn layer_stats(&self, sample_rate: f32) -> Vec<LayerStats> {
-        let Ok(state) = self.layers.lock() else {
-            return Vec::new();
-        };
-        state
-            .layers
-            .iter()
-            .map(|l| LayerStats {
-                key: l.key.clone(),
-                width: l.width,
-                height: l.height,
-                window: l.visualizer.window_len(l.width, l.height, sample_rate),
-            })
-            .collect()
+        self.layers
+            .lock()
+            .map_or_else(|_| Vec::new(), |s| s.stage.layer_stats(sample_rate))
     }
 
     pub(crate) fn has_layer(&self, key: &str) -> bool {
-        self.layers
-            .lock()
-            .is_ok_and(|s| s.layers.iter().any(|l| l.key == key))
+        self.layers.lock().is_ok_and(|s| s.stage.has_layer(key))
     }
 
     pub(crate) fn restart_layers(&self) {
         if let Ok(mut state) = self.layers.lock() {
-            for layer in &mut state.layers {
-                layer.restart();
-            }
+            state.stage.restart();
             state.last_tick = None;
-            state.cadence.reset();
         }
     }
 
@@ -327,6 +238,7 @@ impl VisualHost {
         let Ok(mut state) = self.layers.lock() else {
             return (None, 0);
         };
+        let state = &mut *state;
         let elapsed = if playing {
             // The animation frames of the page come once per refresh of the display, where a request reaches the engine a little earlier or later each time.
             let tick = query
@@ -338,91 +250,27 @@ impl VisualHost {
             since.unwrap_or(0.0)
         } else {
             state.last_tick = None;
-            state.cadence.reset();
+            state.stage.cadence.reset();
             0.0
         };
 
-        if state.cadence.lock(query.frame_ms.map(|ms| ms / 1000.0)) {
-            let period = state.cadence.period();
-            for layer in &mut state.layers {
-                layer.visualizer.set_period(period);
-            }
+        state.stage.lock(query.frame_ms.map(|ms| ms / 1000.0));
+        state.stage.fit(|layer| layer.fit(width, height));
+        if playing && width > 0 && height > 0 {
+            let audio_end = &mut state.audio_end;
+            state
+                .stage
+                .step(elapsed, tap.sample_rate(), |len, left, right| {
+                    let end = tap.end_at(arrived).max(*audio_end);
+                    *audio_end = end;
+                    tap.read_until(end, len, left, right);
+                });
         }
-        let mut restarted = false;
-        for layer in &mut state.layers {
-            restarted |= layer.fit(width, height);
-        }
-        // A restarted visualizer waits a whole period, and the cadence must not run ahead of it.
-        if restarted {
-            state.cadence.reset();
-        }
-        if playing
-            && !state.layers.is_empty()
-            && width > 0
-            && height > 0
-            && let Some(columns) = state.cadence.advance(elapsed)
-        {
-            let sample_rate = tap.sample_rate();
-            let lens: Vec<usize> = state
-                .layers
-                .iter()
-                .map(|l| l.visualizer.window_len(l.width, l.height, sample_rate))
-                .collect();
-            let longest = lens.iter().copied().max().unwrap_or(0);
-            let plan = CatchUp::new(columns, state.cadence.period(), sample_rate);
-            let mut left = std::mem::take(&mut state.left);
-            let mut right = std::mem::take(&mut state.right);
-            let end = tap.end_at(arrived).max(state.audio_end);
-            state.audio_end = end;
-            tap.read_until(end, plan.read_len(longest), &mut left, &mut right);
-
-            for (tail_end, sub_elapsed) in plan.steps(left.len()) {
-                for (layer, &len) in state.layers.iter_mut().zip(&lens) {
-                    let start = tail_end.saturating_sub(len);
-                    let (Some(left), Some(right)) =
-                        (left.get(start..tail_end), right.get(start..tail_end))
-                    else {
-                        continue;
-                    };
-                    let samples = Samples {
-                        left,
-                        right,
-                        sample_rate,
-                    };
-                    match layer.visualizer.draw_bars(
-                        layer.width,
-                        layer.height,
-                        samples,
-                        sub_elapsed,
-                        &mut layer.bars,
-                    ) {
-                        Some(changed) => {
-                            layer.uses_bars = true;
-                            if changed {
-                                layer.bars_dirty = true;
-                            }
-                        }
-                        None => {
-                            if (layer.frame.width(), layer.frame.height())
-                                != (layer.width, layer.height)
-                            {
-                                layer.frame.resize(layer.width, layer.height);
-                                layer.frame.take_dirty();
-                            }
-                            layer
-                                .visualizer
-                                .draw(samples, sub_elapsed, &mut layer.frame);
-                        }
-                    }
-                }
-            }
-            state.left = left;
-            state.right = right;
-        }
-        let wait_ms = if playing && !state.layers.is_empty() {
-            let due = (state.cadence.remaining() * 1e6).round() as u64;
+        let stage = &mut state.stage;
+        let wait_ms = if playing && !stage.layers.is_empty() {
+            let due = (stage.cadence.remaining() * 1e6).round() as u64;
             self.due_us.store(due, Ordering::Relaxed);
-            state.cadence.wait_ms()
+            stage.cadence.wait_ms()
         } else {
             self.due_us.store(NOT_DUE, Ordering::Relaxed);
             0
@@ -432,47 +280,36 @@ impl VisualHost {
         let mut layer_count = 0u8;
         payload.push(FRAME_KIND_VISUALS);
         payload.push(0); // Placeholder for `layer_count`.
-        for (i, layer) in state.layers.iter_mut().enumerate() {
+        for (i, layer) in stage.layers.iter_mut().enumerate() {
             let blend = if i > 0 { Blend::Overlay } else { Blend::Opaque };
-            let blend_changed = layer.blend.replace(blend) != Some(blend);
-            let clear = std::mem::take(&mut layer.needs_clear);
-
-            if layer.uses_bars {
-                let dirty = std::mem::take(&mut layer.bars_dirty) || blend_changed;
-                if !clear && !dirty {
-                    continue;
-                }
-                layer_count += 1;
+            let update = layer.update(blend);
+            if update.is_empty() {
+                continue;
+            }
+            layer_count += 1;
+            let (order, (layer_width, layer_height)) = (layer.order as u8, layer.size());
+            if layer.draws_bars() {
                 pack_bars_layer(
                     &mut payload,
-                    layer.order as u8,
-                    layer.width,
-                    layer.height,
-                    clear,
+                    order,
+                    layer_width,
+                    layer_height,
+                    update.clear,
                     blend == Blend::Overlay,
                     &layer.bars,
                 );
                 continue;
             }
-
-            if blend_changed && !clear && layer.frame.width() > 0 && layer.frame.height() > 0 {
-                layer.frame.mark(layer.frame.bounds());
-            }
-            let dirty = layer.frame.take_dirty();
-            if !clear && dirty.is_empty() {
-                continue;
-            }
-            layer_count += 1;
             pack_rects_layer(
                 &mut payload,
-                layer.order as u8,
-                layer.width,
-                layer.height,
-                clear,
-                blend == Blend::Overlay,
+                order,
+                layer_width,
+                layer_height,
+                update.clear,
+                blend,
                 &layer.frame,
-                &dirty,
-                &mut layer.scratch,
+                &update.rects,
+                &mut layer.target,
             );
         }
         if layer_count == 0 {

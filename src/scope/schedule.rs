@@ -24,8 +24,8 @@ impl super::State {
             return None;
         }
         let preferred = self.mix_window();
-        if !self.layers.is_empty() {
-            return Some(NextPlan::Visuals(preferred, self.cadence.wait_ms()));
+        if !self.stage.layers.is_empty() {
+            return Some(NextPlan::Visuals(preferred, self.stage.cadence.wait_ms()));
         }
         let video = self.mix.as_ref()?.picture.clone()?;
         Some(NextPlan::VideoFrame(video, preferred))
