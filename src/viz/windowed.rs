@@ -1,5 +1,6 @@
-//! The spectra of the newest samples under the Welch window of FFplay and under windows made from it, whose ratios to the plain spectrum give where in frequency and in time the energy of each bin lies.
+//! The spectra of the newest samples under a Welch or Hann window and under windows made from it, whose ratios to the plain spectrum give where in frequency and in time the energy of each bin lies.
 
+use std::f64::consts::PI;
 use std::sync::Arc;
 
 use realfft::num_complex::Complex;
@@ -10,8 +11,8 @@ use super::SAMPLE_SCALE;
 /// The windows, in the order of the spectra that [`Windowed::transform`] returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Window {
-    /// The Welch window of FFplay.
-    Welch,
+    /// The analysis window itself.
+    Plain,
     /// Its slope per sample, whose spectrum against the plain one gives the frequency of a bin's energy.
     Slope,
     /// The window times each sample's distance from the middle, whose spectrum against the plain one gives the moment of a bin's energy.
@@ -19,18 +20,24 @@ enum Window {
 }
 
 impl Window {
-    const ALL: [Self; 3] = [Self::Welch, Self::Slope, Self::Timed];
+    const ALL: [Self; 3] = [Self::Plain, Self::Slope, Self::Timed];
 
-    fn weights(self, len: usize) -> Vec<f32> {
+    fn weights(self, len: usize, hann: bool) -> Vec<f32> {
         let half = len as f64 / 2.0;
         (0..len)
             .map(|x| {
                 let from_middle = x as f64 - half;
                 let w = from_middle / half;
+                let (plain, slope) = if hann {
+                    let phase = PI * w;
+                    (0.5 * (1.0 + phase.cos()), -PI / len as f64 * phase.sin())
+                } else {
+                    (1.0 - w * w, -2.0 * from_middle / (half * half))
+                };
                 (match self {
-                    Self::Welch => 1.0 - w * w,
-                    Self::Slope => -2.0 * from_middle / (half * half),
-                    Self::Timed => from_middle * (1.0 - w * w),
+                    Self::Plain => plain,
+                    Self::Slope => slope,
+                    Self::Timed => from_middle * plain,
                 }) as f32
             })
             .collect()
@@ -39,23 +46,33 @@ impl Window {
 
 /// The spectra of the first `N` of [`Window::ALL`], from one plan.
 pub(super) struct Windowed<const N: usize> {
+    hann: bool,
     planner: RealFftPlanner<f32>,
     fft: Option<Arc<dyn RealToComplex<f32>>>,
     windows: [Vec<f32>; N],
     input: Vec<f32>,
-    spectra: [Vec<Complex<f32>>; N],
     scratch: Vec<Complex<f32>>,
+    spectra: [Vec<Complex<f32>>; N],
 }
 
 impl<const N: usize> Windowed<N> {
     pub fn new() -> Self {
         Self {
+            hann: false,
             planner: RealFftPlanner::new(),
             fft: None,
             windows: std::array::from_fn(|_| Vec::new()),
             input: Vec::new(),
-            spectra: std::array::from_fn(|_| Vec::new()),
             scratch: Vec::new(),
+            spectra: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    /// The slope goes to zero at both ends, reducing leakage from neighboring frequencies.
+    pub fn hann() -> Self {
+        Self {
+            hann: true,
+            ..Self::new()
         }
     }
 
@@ -68,11 +85,14 @@ impl<const N: usize> Windowed<N> {
             return fft.clone();
         }
         let fft = self.planner.plan_fft_forward(padded);
-        self.windows =
-            std::array::from_fn(|i| Window::ALL.get(i).map_or_else(Vec::new, |w| w.weights(len)));
+        self.windows = std::array::from_fn(|i| {
+            Window::ALL
+                .get(i)
+                .map_or_else(Vec::new, |w| w.weights(len, self.hann))
+        });
         self.input = fft.make_input_vec();
-        self.spectra = std::array::from_fn(|_| fft.make_output_vec());
         self.scratch = fft.make_scratch_vec();
+        self.spectra = std::array::from_fn(|_| fft.make_output_vec());
         self.fft = Some(fft.clone());
         fft
     }

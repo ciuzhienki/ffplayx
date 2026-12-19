@@ -9,7 +9,7 @@ use super::storage::{VISUALS_KEY, VISUALS_ON_VIDEOS_KEY};
 #[cfg(feature = "web")]
 use crate::i18n::t;
 use crate::visual::{Visual, Visuals};
-use crate::viz::{self, Bars, Persistence, Rdft, Reassigned, Vectorscope};
+use crate::viz::{self, Bars, Chroma, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves};
 
 /// The highest sample rate the spectrum is drawn for. Audio at a higher rate, such as 96 kHz, shows up to 24 kHz, as the octave above hearing would take half the picture.
 const MAX_REFERENCE_RATE: u32 = 48_000;
@@ -105,7 +105,7 @@ impl Player {
         }
     }
 
-    /// Draws the spectrum for the sample rate of the current entry, as FFplay draws a file at its own rate, whatever rate the audio output runs at; an entry whose rate is not known yet uses the output's.
+    /// The default spectrogram, bars and persistence spectrum follow the file rate when known. Other layers use the rate of the supplied samples.
     pub(super) fn sync_reference_rate(mut self) {
         let rate = self
             .playlist
@@ -179,7 +179,7 @@ impl Player {
 
 /// Creates the visualizer for `visual`.
 ///
-/// The spectrum is analyzed as if at `reference_rate` (see [`Player::sync_reference_rate`]) and sized by the screen, as `ffplay -fs` sizes it, and every visual shows that same analysis.
+/// Each layer chooses whether to use the screen height and the file rate (see [`Player::sync_reference_rate`]).
 fn visualizer(
     visual: Visual,
     reference_height: Option<u32>,
@@ -192,9 +192,12 @@ fn visualizer(
             Box::new(rdft)
         }
         Visual::Reassigned => Box::new(Reassigned::new().with_reference_height(reference_height)),
+        Visual::Stereo => Box::new(Stereo::new()),
+        Visual::Chroma => Box::new(Chroma::new()),
         Visual::Bars => Box::new(Bars::new().with_reference_height(reference_height)),
         Visual::Persistence => Box::new(Persistence::new().with_reference_height(reference_height)),
         Visual::Vectorscope => Box::new(Vectorscope::new()),
+        Visual::Waves => Box::new(Waves::new()),
     };
     viz::Visualizer::set_reference_rate(visualizer.as_mut(), reference_rate);
     visualizer

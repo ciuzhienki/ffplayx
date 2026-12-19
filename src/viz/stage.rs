@@ -128,6 +128,10 @@ impl<T> Layer<T> {
         // Consecutive spectrogram steps may repaint many of the same columns.
         // Join touching spans before either backend copies the final pixels.
         let mut rects = self.frame.take_dirty();
+        // Full columns and bass corrections alternate when a redraw catches up.
+        if rects.len() > 2 {
+            rects.sort_unstable_by_key(|r| (r.y, r.height, r.x));
+        }
         rects.dedup_by(|next, prev| {
             if prev.y == next.y
                 && prev.height == next.height

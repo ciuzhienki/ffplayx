@@ -1,10 +1,15 @@
+use super::super::spectrum::LOG_MIN_HZ;
 use super::*;
 
 const RATE: f32 = 44100.0;
 
 fn tone(hz: f64, len: usize) -> Vec<f32> {
+    tone_at_rate(hz, len, RATE)
+}
+
+fn tone_at_rate(hz: f64, len: usize, rate: f32) -> Vec<f32> {
     (0..len)
-        .map(|i| (0.3 * (TAU * hz * i as f64 / f64::from(RATE)).sin()) as f32)
+        .map(|i| (0.3 * (TAU * hz * i as f64 / f64::from(rate)).sin()) as f32)
         .collect()
 }
 
@@ -35,7 +40,8 @@ fn column(frame: &Frame, x: u32) -> Vec<u8> {
 fn a_tone_between_bins_draws_a_thin_line_at_its_own_pitch() {
     let height = 256;
     let mut visual = Reassigned::new();
-    let len = visual.window_len(1, height, RATE);
+    // Keep the original phase at the start of the short window.
+    let len = visual.sizing.window_len(height, RATE);
     // 1000 Hz lies 0.4 of the way between two bins, which a spectrogram would blur over several rows.
     let hz = 1000.0;
     let samples = tone(hz, len);
@@ -79,21 +85,23 @@ fn channels_take_the_colors_of_ffplay() {
 
 #[test]
 fn a_click_moves_to_the_column_of_its_moment() {
-    // A window of 2048 samples, longer than two periods.
+    // The short window of 2048 samples is longer than two periods.
     let height = 1024;
     let mut visual = Reassigned::new();
     let len = visual.window_len(1, height, RATE);
     let period = Reassigned::DEFAULT_PERIOD;
-    // A click one period before the middle of the window.
+    // The time axis follows the middle of the most recent short window.
     let mut samples = vec![0.0; len];
     let before = (period * f64::from(RATE)) as usize;
-    samples[len / 2 - before] = 0.9;
+    let center = len - visual.sizing.window_len(height, RATE) / 2;
+    samples[center - before] = 0.9;
     visual.set_period(period);
     visual.analyze(mono(&samples), height);
     // The phase places it there; energy it cannot place stays in the column of the window.
-    let placed: Vec<_> = visual
+    let placed: Vec<_> = visual.high.channels[0]
         .moves
         .iter()
+        .chain(&visual.bass.channels[0].moves)
         .filter(|m| m.rows.0 == m.rows.1)
         .collect();
     assert!(!placed.is_empty());
@@ -194,9 +202,9 @@ fn a_tone_in_the_middle_of_a_row_draws_in_that_row_alone() {
     let hz = LOG_MIN_HZ * ((row as f64 + 0.5) * per_row).exp();
     let mut frame = Frame::new(8, height);
     visual.draw(mono(&tone(hz, len)), Reassigned::DEFAULT_PERIOD, &mut frame);
-    let column = &visual.ring[visual.reach];
-    let near: f32 = (row - 3..=row + 3).map(|r| column[r][0]).sum();
-    assert!(column[row][0] > 0.9 * near, "{} of {near}", column[row][0]);
+    let column = &visual.high.channels[0].ring[visual.reach];
+    let near: f32 = (row - 3..=row + 3).map(|r| column[r]).sum();
+    assert!(column[row] > 0.9 * near, "{} of {near}", column[row]);
 }
 
 #[test]
@@ -233,4 +241,253 @@ fn noise_draws_as_an_even_texture_rather_than_specks() {
     let mean = levels.iter().map(|&v| f64::from(v)).sum::<f64>() / levels.len() as f64;
     // With one window a column and no padding, which leave the energy of noise in fewer points than pixels, and drop what they cannot place, 30% of the band stays dark.
     assert!(dark < 0.1 && mean > 20.0, "{dark} dark, mean {mean}");
+}
+
+#[test]
+fn neighboring_bass_tones_separate_without_delaying_the_live_edge() {
+    let height = 540;
+    let mut visual = Reassigned::new();
+    let len = visual.window_len(32, height, RATE);
+    let period = Reassigned::DEFAULT_PERIOD;
+    let hop = (period * f64::from(RATE)) as usize;
+    let mut frame = Frame::new(32, height);
+    // Both tones fit inside one 21.5 Hz bin of the short window.
+    let total = len + 20 * hop;
+    let pair: Vec<_> = tone(55.0, total)
+        .iter()
+        .zip(tone(73.42, total))
+        .map(|(a, b)| (a + b) * 0.35)
+        .collect();
+    let silent = vec![0.0; len];
+    for i in 0..20 {
+        visual.draw(
+            Samples {
+                left: &pair[i * hop..i * hop + len],
+                right: &silent,
+                sample_rate: RATE,
+            },
+            period,
+            &mut frame,
+        );
+    }
+    let live = column(&frame, 19);
+    let resolved = column(&frame, 8);
+    let row = |hz| row_of(hz, height).floor() as usize;
+    assert!(*live[row(40.0)..row(95.0)].iter().max().unwrap() > 100);
+    for hz in [55.0, 73.42] {
+        let r = row(hz);
+        assert!(
+            *resolved[r - 1..=r + 1].iter().max().unwrap() > 150,
+            "{hz}: {:?}",
+            &resolved[r - 2..=r + 2]
+        );
+    }
+    assert!(resolved[row(64.0)] < 50, "{}", resolved[row(64.0)]);
+    assert!(
+        frame
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&[r, g, b, _]| g == 0 && b == r / 2)
+    );
+}
+
+#[test]
+fn both_windows_place_a_click_at_the_same_time() {
+    let height = 1080;
+    let mut visual = Reassigned::new();
+    let len = visual.window_len(32, height, RATE);
+    let short = visual.short_len(height, RATE);
+    let mut impulse = vec![0.0; len];
+    let period = Reassigned::DEFAULT_PERIOD;
+    impulse[len - short / 2 - (period * f64::from(RATE)) as usize] = 1.0;
+    visual.analyze(mono(&impulse), height);
+    for (name, band) in [("high", &visual.high), ("bass", &visual.bass)] {
+        let placed = band.channels[0]
+            .moves
+            .iter()
+            .filter(|m| m.rows.0 == m.rows.1);
+        let energy: f32 = placed.clone().map(|m| m.energy).sum();
+        let center = placed.map(|m| m.column * m.energy).sum::<f32>() / energy;
+        assert!((center + 1.0).abs() < 0.02, "{name}, column {center}");
+    }
+}
+
+#[test]
+fn a_tone_in_the_crossover_has_matching_energy_in_both_windows() {
+    let height = 1080;
+    let mut visual = Reassigned::new();
+    let len = visual.window_len(32, height, RATE);
+    for hz in [250.0, 350.0, 450.0] {
+        visual.analyze(mono(&tone(hz, len)), height);
+        let total = |band: &Band| band.channels[0].moves.iter().map(|m| m.energy).sum::<f32>();
+        let ratio = total(&visual.bass) / total(&visual.high);
+        assert!((ratio - 1.0).abs() < 0.03, "{hz} Hz: {ratio}");
+    }
+}
+
+#[test]
+fn partial_updates_match_full_columns_through_wrap_silence_and_restart() {
+    let (width, height) = (17, 256);
+    let period = 1.0 / 60.0;
+    let mut visual = Reassigned::new();
+    let mut full = Reassigned::new();
+    visual.set_period(period);
+    full.set_period(period);
+    let len = visual.window_len(width, height, RATE);
+    let hop = (period * f64::from(RATE)).round() as usize;
+    let left = tone(73.42, len + 80 * hop);
+    let right = tone(2731.0, left.len());
+    let silence = vec![0.0; len];
+    let mut frame = Frame::new(width, height);
+    let mut shown = frame.clone();
+    let mut reference = frame.clone();
+    frame.take_dirty();
+    let mut partial = false;
+    for i in 0..80 {
+        let start = i * hop;
+        let samples = if (22..62).contains(&i) {
+            mono(&silence)
+        } else {
+            Samples {
+                left: &left[start..start + len],
+                right: &right[start..start + len],
+                sample_rate: RATE,
+            }
+        };
+        full.last_paint = None;
+        full.draw(samples, period, &mut reference);
+        visual.draw(samples, period, &mut frame);
+        let dirty = frame.take_dirty();
+        if i == 61 {
+            assert_eq!(dirty.len(), 1);
+            assert_eq!((dirty[0].width, dirty[0].height), (1, height));
+            assert!(
+                frame
+                    .pixels()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[..3] == [0; 3])
+            );
+        }
+        for rect in dirty {
+            assert!(rect.x + rect.width <= width && rect.y + rect.height <= height);
+            partial |= rect.height < height;
+            for y in rect.y..rect.y + rect.height {
+                for x in rect.x..rect.x + rect.width {
+                    shown.set(x, y, frame.get(x, y));
+                }
+            }
+        }
+        assert!(frame.pixels() == reference.pixels(), "redraw at step {i}");
+        assert!(shown.pixels() == frame.pixels(), "upload at step {i}");
+    }
+    assert!(partial);
+}
+
+#[test]
+fn only_the_rate_of_the_samples_sets_the_frequency_axis_and_window() {
+    let (width, height) = (19, 1080);
+    let mut visual = Reassigned::new();
+    let mut native = Reassigned::new();
+    let mut frame = Frame::new(width, height);
+    let mut reference = frame.clone();
+    for (rate, file_rate) in [(48_000.0, RATE), (RATE, 48_000.0), (96_000.0, 48_000.0)] {
+        visual.set_reference_rate(Some(file_rate));
+        let short = if rate == 96_000.0 { 4096 } else { 2048 };
+        assert_eq!(visual.short_len(height, rate), short);
+        assert_eq!(visual.sizing.bin_hz(height, rate), f64::from(rate) / 4096.0);
+        let len = native.window_len(width, height, rate);
+        assert_eq!(visual.window_len(width, height, rate), len);
+        let signal = tone_at_rate(1000.0, len, rate);
+        let samples = Samples {
+            sample_rate: rate,
+            ..mono(&signal)
+        };
+        for _ in 0..12 {
+            visual.draw(samples, Reassigned::DEFAULT_PERIOD, &mut frame);
+            native.draw(samples, Reassigned::DEFAULT_PERIOD, &mut reference);
+            assert!(frame.pixels() == reference.pixels());
+            assert_eq!(frame.take_dirty(), reference.take_dirty());
+        }
+        let levels = column(&frame, (visual.cursor() - 1) % width);
+        let peak = levels
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, level)| *level)
+            .unwrap()
+            .0;
+        let top = f64::from(height) * f64::from(rate) / 4096.0;
+        let expected = (1000.0 / LOG_MIN_HZ).ln() / (top / LOG_MIN_HZ).ln() * f64::from(height);
+        assert!(
+            (peak as f64 - expected).abs() <= 1.0,
+            "{rate} Hz, row {peak}"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn parallel_windows_match_serial_pixels_after_rate_and_channel_changes() {
+    let (width, height) = (13, 144);
+    let mut visual = Reassigned::new().with_reference_height(Some(1080));
+    let mut serial = Reassigned::new().with_reference_height(Some(1080));
+    serial.workers = parallel::Workers::serial();
+    let mut frame = Frame::new(width, height);
+    let mut expected = frame.clone();
+    let len = visual.window_len(width, height, 48_000.0);
+    let left = tone(71.0, len + 32 * 1000);
+    let right = tone(2161.0, left.len());
+    let silence = vec![0.0; len];
+    for i in 0..32 {
+        let rate = if i < 16 { 48_000.0 } else { RATE };
+        let len = visual.window_len(width, height, rate);
+        let start = i * 1000;
+        let left = &left[start..start + len];
+        let right = match i % 8 {
+            2 => left,
+            5 => &silence[..len],
+            _ => &right[start..start + len],
+        };
+        let samples = Samples {
+            left,
+            right,
+            sample_rate: rate,
+        };
+        for (mode, target) in [(&mut visual, &mut frame), (&mut serial, &mut expected)] {
+            let steps = if i % 7 == 0 { 3.0 } else { 1.0 };
+            mode.draw(samples, steps * Reassigned::DEFAULT_PERIOD, target);
+        }
+        assert_eq!(visual.cursor(), serial.cursor());
+        assert_eq!(frame.take_dirty(), expected.take_dirty());
+        assert!(frame.pixels() == expected.pixels(), "step {i}");
+    }
+}
+
+#[test]
+fn a_tall_screen_keeps_its_time_axis_and_upper_octave() {
+    let mut visual = Reassigned::new().with_reference_height(Some(1080));
+    assert_eq!(visual.frame_size(960, 540), (960, 540));
+    let (width, height) = visual.frame_size(1920, 1080);
+    assert_eq!((width, height), (1920, 720));
+    let rate = 48_000.0;
+    let hz = 12_000.0;
+    let len = visual.window_len(width, height, rate);
+    let tone = tone_at_rate(hz, len, rate);
+    let mut frame = Frame::new(width, height);
+    visual.set_period(1.0 / 48.0);
+    let samples = Samples {
+        sample_rate: rate,
+        ..mono(&tone)
+    };
+    for _ in 0..12 {
+        visual.draw(samples, 1.0 / 48.0, &mut frame);
+    }
+    assert_eq!(visual.cursor(), 12);
+    let top = 1080.0 * f64::from(rate) / 4096.0;
+    let row = (hz / LOG_MIN_HZ).ln() / (top / LOG_MIN_HZ).ln() * f64::from(height);
+    let levels = column(&frame, 6);
+    assert!(levels[row as usize] > 150, "row {row}");
 }

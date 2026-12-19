@@ -54,7 +54,17 @@ In the browser, your files never leave your device and no network requests happe
 
 The spectrogram plots low frequencies at the bottom, coloring the left channel red, the right channel green, and their blend blue, so centered sound looks gray to white. Dark specks in noise-like sound (reverb, breath, or hiss) appear where frequencies briefly cancel out, matching FFplay rather than smoothing them away.
 
-The Visuals menu has two groups, and shows at most one visual of each: one over time, which scrolls by, below one in place, which redraws what sounds now. Over time, besides the spectrogram, the reassigned spectrogram sharpens each band to the pitch and moment that its phase gives. In place, besides the bars, which spread the pitches on a log scale, the persistence spectrum traces the spectrum with phosphor afterglow in the channel colors of the spectrogram, and the vectorscope plots the left channel against the right as a glowing white X-Y trace.
+The Visuals menu lets you combine one visual from **Over time** with one from **In place**, or use either on its own. Click the selected visual again to turn it off.
+
+**Over time** draws from left to right and wraps at the edge. Red tracks the left channel, green the right, and equal levels appear gray to white.
+
+- The reassigned spectrogram (`reassigned`) uses phase to locate each sound in time and frequency. At the live edge it analyzes a short window at the audio output rate. The frequency scale stays steady when you switch between files with different sample rates on the same output. A longer window then refines the bass in the preceding columns, with a gradual transition between the two analyses from 250 to 500 Hz.
+- The stereo field (`stereo`) plots the balance of each frequency. Follow a line from L at the top through C in the middle to R at the bottom to see a sound move from left to right. Brighter points carry more energy. C means equal power in both channels, even if their phases differ. Two sounds at the same frequency can share a point.
+- The chromagram (`chroma`) folds spectral peaks from 50 to 4,200 Hz into twelve rows, from C at the bottom to B at the top. For example, 220, 440, and 880 Hz all contribute to A. Each channel contributes separately. The rows show pitch classes present in the spectrum, including harmonics, so even a single instrument playing one note can light several rows.
+
+**In place** shows what sounds now. Frequency bars (`bars`) spread pitches on a log scale. The persistence spectrum (`persistence`) leaves a phosphor glow in the channel colors of the spectrogram. The vectorscope (`vectorscope`) plots the left channel against the right as a glowing white X-Y trace.
+
+The oscilloscope (`waves`) traces 20 ms of sound from left to right. Both channels follow the same rising zero crossing, so a steady note holds still and a delay between the channels stays visible. The traces turn white where they meet and leave a short glow as the sound changes. Try `chroma,waves` to see the waveform over the melody.
 
 <!-- Optional. Cite test results or other evidence under `docs/` to demonstrate the project's advantages. -->
 

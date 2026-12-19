@@ -1,4 +1,4 @@
-//! High-resolution low-frequency analysis for the visuals on a log axis, [`Bars`](super::Bars) and [`Persistence`](super::Persistence): a longer Welch window decimated for the bass band and zero-padded fourfold, so that the logarithmic left side resolves bass tones instead of blending a few wide bins into long slopes.
+//! High-resolution low-frequency analysis for the visuals on a log axis. The bars and persistence spectrum use the same Welch levels. The reassigned spectrogram shares their filter and decimation before using the phase of the bass frequencies.
 
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use super::{SAMPLE_SCALE, Samples};
 
 /// Lowest and highest frequencies (Hz) of the one-octave cosine blend from the long low-frequency window to the standard FFplay window.
 const CROSSOVER_LO: f64 = 250.0;
-const CROSSOVER_HI: f64 = 500.0;
+pub(super) const CROSSOVER_HI: f64 = 500.0;
 
 /// Target sample rate after decimation: high enough that `Nyquist` (~3 kHz) sits six times above [`CROSSOVER_HI`].
 const LOW_TARGET_RATE: f64 = 6000.0;
@@ -78,20 +78,20 @@ impl LogSpectrum {
 
 /// Decimation and window geometry for one input sample rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Layout {
-    decim: usize,
+pub(super) struct Layout {
+    pub decim: usize,
     half: usize,
-    decimated_len: usize,
-    input_len: usize,
+    pub decimated_len: usize,
+    pub input_len: usize,
 }
 
 impl Layout {
-    fn for_rate(sample_rate: f32) -> Self {
+    pub fn new(sample_rate: f32, length: usize) -> Self {
         let rate = f64::from(sample_rate.max(1.0));
         let decim = ((rate / LOW_TARGET_RATE).floor() as usize).clamp(1, MAX_DECIM);
         let half = if decim > 1 { 4 * decim } else { 0 };
         let max_decimated = MAX_INPUT_LEN.saturating_sub(2 * half) / decim;
-        let decimated_len = LOW_WINDOW.min(max_decimated).max(4);
+        let decimated_len = length.min(max_decimated).max(4);
         let input_len = decimated_len * decim + 2 * half;
         Self {
             decim,
@@ -107,9 +107,8 @@ pub(super) struct LowBand {
     planner: RealFftPlanner<f32>,
     fft: Option<Arc<dyn RealToComplex<f32>>>,
     layout: Option<Layout>,
-    fir: Vec<f32>,
+    decimator: Decimator,
     weights: Vec<f64>,
-    padded: Vec<f32>,
     input: Vec<f32>,
     spectrum: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
@@ -122,9 +121,8 @@ impl LowBand {
             planner: RealFftPlanner::new(),
             fft: None,
             layout: None,
-            fir: Vec::new(),
+            decimator: Decimator::default(),
             weights: Vec::new(),
-            padded: Vec::new(),
             input: Vec::new(),
             spectrum: Vec::new(),
             scratch: Vec::new(),
@@ -134,19 +132,19 @@ impl LowBand {
 
     /// Returns how many input samples at `sample_rate` the low-frequency window needs.
     pub fn window_len(sample_rate: f32) -> usize {
-        Layout::for_rate(sample_rate).input_len
+        Layout::new(sample_rate, LOW_WINDOW).input_len
     }
 
     /// Returns the frequency spacing in Hz of each bin at `sample_rate`.
     pub fn bin_hz(sample_rate: f32) -> f64 {
         let rate = f64::from(sample_rate.max(1.0));
-        let layout = Layout::for_rate(sample_rate);
+        let layout = Layout::new(sample_rate, LOW_WINDOW);
         rate / (layout.decim * LOW_FFT_LEN) as f64
     }
 
     /// Analyzes both channels up to just past [`CROSSOVER_HI`], calibrated to match [`Analyzer::analyze_fine`](super::spectrum::Analyzer::analyze_fine) for `ref_bins`.
     pub fn analyze(&mut self, samples: Samples<'_>, ref_bins: u32) -> &[Vec<f32>; 2] {
-        let layout = Layout::for_rate(samples.sample_rate);
+        let layout = Layout::new(samples.sample_rate, LOW_WINDOW);
         let bin_hz = Self::bin_hz(samples.sample_rate);
         let max_bin = LOW_FFT_LEN / 2 + 1;
         let needed = ((CROSSOVER_HI / bin_hz).ceil() as usize + 4).min(max_bin);
@@ -207,16 +205,41 @@ impl LowBand {
             return fft;
         }
         self.layout = Some(layout);
-        self.fir = if layout.decim > 1 {
-            blackman_lowpass(layout.decim, layout.half)
-        } else {
-            Vec::new()
-        };
         self.weights = welch(layout.decimated_len);
         fft
     }
 
     fn fill_input(&mut self, channel: &[f32], layout: Layout) {
+        let samples = self.decimator.samples(channel, layout);
+        for ((slot, &weight), &sample) in self.input.iter_mut().zip(&self.weights).zip(samples) {
+            *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
+        }
+        if let Some(rest) = self.input.get_mut(layout.decimated_len..) {
+            rest.fill(0.0);
+        }
+    }
+}
+
+/// Low-pass filter before taking every nth sample. The two ends allow for half the filter each, so the center of the result matches the center of the input.
+#[derive(Default)]
+pub(super) struct Decimator {
+    fir: Vec<f32>,
+    previous: Vec<f32>,
+    padded: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl Decimator {
+    pub fn samples<'a>(&'a mut self, channel: &'a [f32], layout: Layout) -> &'a [f32] {
+        self.filter(channel, layout, false)
+    }
+
+    /// Keep each channel's previous input to find the actual step, even when playback timing varies.
+    pub fn sliding_samples<'a>(&'a mut self, channel: &'a [f32], layout: Layout) -> &'a [f32] {
+        self.filter(channel, layout, true)
+    }
+
+    fn filter<'a>(&'a mut self, channel: &'a [f32], layout: Layout, sliding: bool) -> &'a [f32] {
         let source: &[f32] = if let Some(tail) = channel
             .len()
             .checked_sub(layout.input_len)
@@ -232,29 +255,64 @@ impl LowBand {
         };
 
         if layout.decim == 1 {
-            for ((slot, &weight), &sample) in self
-                .input
-                .iter_mut()
-                .zip(&self.weights)
-                .zip(source.iter().take(layout.decimated_len))
-            {
-                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
-            }
+            return source;
+        }
+        let taps = layout.half * 2 + 1;
+        if self.fir.len() != taps {
+            self.fir = blackman_lowpass(layout.decim, layout.half);
+            self.previous.clear();
+        }
+        if sliding && let Some(skip) = overlap(&self.previous, source, layout) {
+            self.output.copy_within(skip.., 0);
+            self.output.truncate(layout.decimated_len - skip);
         } else {
-            let taps = self.fir.len();
-            for (i, (slot, &weight)) in self.input.iter_mut().zip(&self.weights).enumerate() {
-                let start = i * layout.decim;
-                let sample = dot(
-                    source.get(start..start + taps).unwrap_or_default(),
-                    &self.fir,
-                );
-                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
-            }
+            self.output.clear();
         }
-        if let Some(rest) = self.input.get_mut(layout.decimated_len..) {
-            rest.fill(0.0);
+        self.previous.clear();
+        if sliding {
+            self.previous.extend_from_slice(source);
         }
+        let rest = source.split_at(self.output.len() * layout.decim).1;
+        self.output.extend(
+            rest.windows(taps)
+                .step_by(layout.decim)
+                .map(|x| dot(x, &self.fir)),
+        );
+        &self.output
     }
+}
+
+/// Find a candidate on the filter grid, then check every input bit including the taps at both ends.
+/// Only try one candidate so repeated samples cannot turn a failed search into quadratic work.
+fn overlap(previous: &[f32], source: &[f32], layout: Layout) -> Option<usize> {
+    if previous.len() != source.len() {
+        return None;
+    }
+    let head = source.first_chunk::<4>()?;
+    let skip = previous
+        .windows(head.len())
+        .step_by(layout.decim)
+        .take(layout.decimated_len)
+        .position(|start| start == head)?;
+    let hop = skip * layout.decim;
+    equal_samples(
+        previous.split_at(hop).1,
+        source.split_at(source.len() - hop).0,
+    )
+    .then_some(skip)
+}
+
+/// Compare whole groups of floats by their bits, so even a sign change at zero invalidates the cached output.
+fn equal_samples(a: &[f32], b: &[f32]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let (a, ar) = a.as_chunks::<8>();
+    let (b, br) = b.as_chunks::<8>();
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| x.map(f32::to_bits) == y.map(f32::to_bits))
+        && ar.iter().zip(br).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// Returns the sum of the products of `a` and `b`, in eight running sums that the compiler keeps in vector registers, rather than one, whose order it may not change.
@@ -270,6 +328,18 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     }
     let rest: f32 = a_rest.iter().zip(b_rest).map(|(&x, &y)| x * y).sum();
     sums.iter().sum::<f32>() + rest
+}
+
+/// The share of the bass analysis on the logarithmic axis. The two windows meet over one octave.
+pub(super) fn bass_share(hz: f64) -> f32 {
+    if hz <= CROSSOVER_LO {
+        1.0
+    } else if hz >= CROSSOVER_HI {
+        0.0
+    } else {
+        let t = (hz / CROSSOVER_LO).ln() / (CROSSOVER_HI / CROSSOVER_LO).ln();
+        (0.5 * (1.0 + (PI * t).cos())) as f32
+    }
 }
 
 /// Maps each position on a log axis up to [`CROSSOVER_HI`], a screen column or a bar, to its low-band bin span and its weight in the blend across the crossover.
@@ -304,7 +374,6 @@ impl LowMap {
         let bottom_hz = LOG_MIN_HZ.max(hi_bin_hz).min(top_hz / 2.0);
         let ratio = top_hz / bottom_hz;
         let hz_at = |i: u32| bottom_hz * ratio.powf(f64::from(i) / f64::from(width));
-        let log_span = (CROSSOVER_HI / CROSSOVER_LO).ln();
 
         for x in 0..width {
             let (f0, f1) = (hz_at(x), hz_at(x + 1));
@@ -312,12 +381,7 @@ impl LowMap {
             if fc >= CROSSOVER_HI {
                 break;
             }
-            let weight = if fc <= CROSSOVER_LO {
-                1.0
-            } else {
-                let t = (fc / CROSSOVER_LO).ln() / log_span;
-                (0.5 * (1.0 + (PI * t).cos())) as f32
-            };
+            let weight = bass_share(fc);
             let (start, end) = (f0 / low_bin_hz, f1 / low_bin_hz);
             let span = if end - start >= 1.0 {
                 let lo = (start.floor() as usize).min(low_bins - 1);
@@ -366,4 +430,33 @@ fn blackman_lowpass(decim: usize, half: usize) -> Vec<f32> {
         }
     }
     fir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_matches_filtering_from_scratch_even_after_an_unexpected_step() {
+        let layout = Layout::new(48_000.0, 1280);
+        let mut signal: Vec<_> = (0..layout.input_len + 5000)
+            .map(|i| (i as f32 * 0.07).sin())
+            .collect();
+        let mut sliding = Decimator::default();
+        for start in [0, 800, 1600, 2401, 3200, 0, 768, 1664, 1664] {
+            // Even a single changed sample inside the overlap must invalidate reuse.
+            if start == 1600 {
+                signal[start + 417] += 0.5;
+            }
+            let source = &signal[start..start + layout.input_len];
+            let mut fresh = Decimator::default();
+            assert!(
+                equal_samples(
+                    sliding.sliding_samples(source, layout),
+                    fresh.samples(source, layout)
+                ),
+                "start {start}"
+            );
+        }
+    }
 }

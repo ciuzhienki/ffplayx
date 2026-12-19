@@ -16,9 +16,9 @@ options:
   -s SPEED      playback speed, from 0.1 to 16
   -v VOLUME     volume percentage, from 0 to 100
   -r MODE       repeat mode: off, all, or one
-  -V VISUALS    visuals, one over time (spectrogram or reassigned) and one
-                in place (bars, persistence, or vectorscope) at most, as
-                spectrogram,bars, or none
+  -V VISUALS    at most one of spectrogram, reassigned, stereo, chroma
+                and one of bars, persistence, vectorscope, waves
+                e.g. chroma,waves or none
   -S            shuffle playback order
   --            read every argument after it as a file, folder, or url
   -h, --help    show this help and exit

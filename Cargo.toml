@@ -1,6 +1,6 @@
 [package]
 name = "ffplayx"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "MIT"
 description = "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop."
@@ -108,6 +108,10 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "WritableStream",
   "console",
 ] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Independent channels and windows of the reassigned spectrogram.
+rayon = "1.12"
 
 [target.'cfg(windows)'.dependencies]
 # Comes with the window library; closes the console window that Windows before 11 24H2 opens, and keeps the computer awake while something plays.

@@ -14,8 +14,10 @@
       FFplayx is a lightweight, slightly geeky player of music and video that draws, as they
       play, the stereo spectrogram of FFplay:
       low pitches at the bottom, the left channel in red, the right in green, and sound from the
-      center in gray to white. A reassigned spectrogram can take its place, and frequency bars,
-      a persistence spectrum, or a vectorscope can join it below or take its place.
+      center in gray to white. Switch to a reassigned spectrogram, follow sounds across the
+      stereo field, or watch notes light up across octaves in a chromagram. Frequency bars,
+      a persistence spectrum, a vectorscope, or an oscilloscope can overlay any of these views
+      or play alone.
     </p>
     <p>
       Around it is a full player: playlists of files, folders, M3U, and PLS, and web links;
@@ -41,6 +43,7 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.2" date="2026-12-20"/>
     <release version="0.2.1" date="2026-12-12"/>
     <release version="0.2.0" date="2026-12-11"/>
     <release version="0.1.4" date="2026-12-10"/>

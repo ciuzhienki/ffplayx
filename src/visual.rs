@@ -5,7 +5,7 @@ use crate::i18n::t;
 /// The two kinds of visual, each drawn on a canvas of its own: at most one of each shows, and one of each can show together, the visual over time below and the one in place above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    /// Visuals that move on with time, a column each period.
+    /// Visuals that move on with time, a strip each period.
     OverTime,
     /// Visuals that redraw in place what sounds now.
     InPlace,
@@ -41,19 +41,25 @@ impl Group {
 pub enum Visual {
     Spectrogram,
     Reassigned,
+    Stereo,
+    Chroma,
     Bars,
     Persistence,
     Vectorscope,
+    Waves,
 }
 
 impl Visual {
     /// All modes, by group, bottom group first.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Spectrogram,
         Self::Reassigned,
+        Self::Stereo,
+        Self::Chroma,
         Self::Bars,
         Self::Persistence,
         Self::Vectorscope,
+        Self::Waves,
     ];
 
     /// Returns the name used in storage, layer keys, and CSS classes.
@@ -61,9 +67,12 @@ impl Visual {
         match self {
             Self::Spectrogram => "spectrogram",
             Self::Reassigned => "reassigned",
+            Self::Stereo => "stereo",
+            Self::Chroma => "chroma",
             Self::Bars => "bars",
             Self::Persistence => "persistence",
             Self::Vectorscope => "vectorscope",
+            Self::Waves => "waves",
         }
     }
 
@@ -72,16 +81,19 @@ impl Visual {
         match self {
             Self::Spectrogram => t!("Spectrogram"),
             Self::Reassigned => t!("Reassigned spectrogram"),
+            Self::Stereo => t!("Stereo field"),
+            Self::Chroma => t!("Chromagram"),
             Self::Bars => t!("Bars"),
             Self::Persistence => t!("Persistence spectrum"),
             Self::Vectorscope => t!("Vectorscope"),
+            Self::Waves => t!("Oscilloscope"),
         }
     }
 
     pub fn group(self) -> Group {
         match self {
-            Self::Spectrogram | Self::Reassigned => Group::OverTime,
-            Self::Bars | Self::Persistence | Self::Vectorscope => Group::InPlace,
+            Self::Spectrogram | Self::Reassigned | Self::Stereo | Self::Chroma => Group::OverTime,
+            Self::Bars | Self::Persistence | Self::Vectorscope | Self::Waves => Group::InPlace,
         }
     }
 

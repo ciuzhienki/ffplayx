@@ -12,5 +12,7 @@ WinGet
 FFmpeg
 FFplay
 FFplayx
+Hann
 Welch
+[Cc]hromagram
 [Vv]ectorscope

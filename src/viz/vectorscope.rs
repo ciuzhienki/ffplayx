@@ -392,16 +392,6 @@ impl Default for Vectorscope {
     }
 }
 
-/// Returns the newest `count` samples of each channel, as many of each, or all where there are fewer.
-fn newest(samples: Samples<'_>, count: usize) -> (&[f32], &[f32]) {
-    let count = count.min(samples.left.len()).min(samples.right.len());
-    let tail = |channel: &[f32]| channel.len() - count;
-    (
-        samples.left.get(tail(samples.left)..).unwrap_or_default(),
-        samples.right.get(tail(samples.right)..).unwrap_or_default(),
-    )
-}
-
 impl Visualizer for Vectorscope {
     /// The samples of one period, which the trace draws.
     fn window_len(&self, _width: u32, _height: u32, sample_rate: f32) -> usize {
@@ -423,7 +413,7 @@ impl Visualizer for Vectorscope {
             return;
         }
         let count = self.window_len(width, height, samples.sample_rate.max(1.0));
-        let (left, right) = newest(samples, count);
+        let (left, right) = samples.newest(count);
 
         self.fit(width, height);
         self.trace(left, right, frame);

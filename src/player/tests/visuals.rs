@@ -105,22 +105,32 @@ fn a_visual_takes_the_place_of_the_other_of_its_group() {
     let tone = h.media.tone("tone.wav", 3.0);
     h.add(vec![tone]);
     h.run_until("tone ready", ready);
-    h.act(|p| p.click_visual(Visual::Bars));
     h.act(|p| p.click_visual(Visual::Reassigned));
+    h.run_until("reassignment uses the output rate", |p| {
+        draw(p);
+        let lines = section(p, "Visuals");
+        lines.iter().any(|l| l.starts_with("reassigned: "))
+            && lines.iter().any(|l| l.contains("Hz audio, last draw"))
+            && !lines.iter().any(|l| l.contains("drawn for"))
+    });
+    h.act(|p| p.click_visual(Visual::Bars));
     h.act(|p| p.click_visual(Visual::Persistence));
     h.act(|p| {
         assert_eq!(p.shown_visuals(), [Visual::Reassigned, Visual::Persistence]);
     });
-    // On a large screen, the persistence spectrum draws a smaller picture, which its canvas stretches.
+    // The reassigned spectrogram keeps the full time axis. Persistence scales both axes.
     h.run_until("the new layers are told", |p| {
         draw_sized(p, None, (1920, 1080));
         let lines = section(p, "Visuals");
         lines
             .iter()
-            .any(|l| l.starts_with("reassigned: 1920x1080, "))
+            .any(|l| l.starts_with("reassigned: 1920x720, "))
             && lines
                 .iter()
                 .any(|l| l.starts_with("persistence: 960x540, "))
+            && lines
+                .iter()
+                .any(|l| l.contains("Hz audio, persistence drawn for "))
             && !lines
                 .iter()
                 .any(|l| l.starts_with("spectrogram") || l.starts_with("bars"))
@@ -150,6 +160,34 @@ fn a_visual_takes_the_place_of_the_other_of_its_group() {
                 .iter()
                 .any(|l| l.starts_with("reassigned") || l.starts_with("persistence"))
     });
+
+    h.act(|p| p.click_visual(Visual::Waves));
+    h.run_until("the oscilloscope replaces the vectorscope", |p| {
+        draw_sized(p, None, (1920, 1080));
+        let lines = section(p, "Visuals");
+        lines.iter().any(|l| l.starts_with("waves: 960x540, "))
+            && !lines.iter().any(|l| l.starts_with("vectorscope: "))
+    });
+    let next = h.act(|_| Player::new());
+    h.act(|_| assert_eq!(next.visuals.peek().format(), "spectrogram,waves"));
+    h.act(|p| p.click_visual(Visual::Spectrogram));
+    h.run_until("the oscilloscope alone reports a trace", |p| {
+        draw(p);
+        let lines = section(p, "Visuals");
+        lines.iter().any(|l| l.starts_with("a trace every "))
+            && !lines.iter().any(|l| l.starts_with("spectrum of "))
+    });
+    for visual in [Visual::Stereo, Visual::Chroma] {
+        h.act(|p| p.click_visual(visual));
+        h.run_until("history below the oscilloscope", |p| {
+            draw(p);
+            let lines = section(p, "Visuals");
+            p.shown_visuals() == [visual, Visual::Waves]
+                && lines.iter().any(|l| l.starts_with(visual.key()))
+                && lines.iter().any(|l| l.starts_with("waves: "))
+                && !lines.iter().any(|l| l.starts_with("spectrum of "))
+        });
+    }
 }
 
 #[test]

@@ -688,7 +688,26 @@ await sleep(1500);
 	await sleep(1000);
 	keys.pairSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
 	keys.vectorscope = await layer("vectorscope");
-	await click(".visual-menu .item.vectorscope");
+	await click(".visual-menu .item.waves");
+	await sleep(500);
+	keys.wavesSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
+	keys.waves = await layer("waves");
+	await click(".visual-menu .item.stereo");
+	await sleep(500);
+	keys.stereo = await layer("stereo");
+	keys.balanceLabels = await evaluate(
+		`document.querySelector(".balance-labels")?.textContent`,
+	);
+	keys.stereoSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
+	await click(".visual-menu .item.chroma");
+	await sleep(500);
+	keys.chroma = await layer("chroma");
+	keys.chromaSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
+	keys.pitches = await evaluate(
+		`document.querySelectorAll(".pitch-labels span").length`,
+	);
+	await click(".visual-menu .item.spectrogram");
+	await click(".visual-menu .item.waves");
 	await click('button[aria-label="Visuals"]');
 	await sleep(300);
 	keys.swapBack = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
@@ -1264,9 +1283,14 @@ keys.sessionAfterQuit = await evaluate(`navigator.mediaSession.playbackState`);
 			mobile: true,
 		});
 		await send("Page.reload");
+		// The hint mounts before the stylesheet that selects the touch or drop text.
 		for (
 			let i = 0;
-			i < 50 && !(await evaluate(`!!document.querySelector(".hint")`));
+			i < 50 &&
+			!(await evaluate(`(() => {
+        const hint = document.querySelector(".hint");
+        return hint && getComputedStyle(hint).display === "flex";
+      })()`));
 			i++
 		)
 			await sleep(100);
@@ -1744,8 +1768,17 @@ check(
 		keys.pairSaved === "spectrogram,vectorscope" &&
 		keys.vectorscope.lit > 0 &&
 		keys.vectorscope.width <= 960 &&
+		keys.wavesSaved === "spectrogram,waves" &&
+		keys.waves.lit > 0 &&
+		keys.waves.width <= 960 &&
+		keys.stereoSaved === "stereo,waves" &&
+		keys.stereo.lit > 0 &&
+		keys.balanceLabels === "LCR" &&
+		keys.chromaSaved === "chroma,waves" &&
+		keys.chroma.lit > 0 &&
+		keys.pitches === 12 &&
 		keys.swapBack === "spectrogram",
-	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope])}`,
+	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope, keys.waves, keys.stereo, keys.stereoSaved, keys.balanceLabels, keys.chroma, keys.chromaSaved, keys.pitches])}`,
 );
 check(
 	keys.vKept[0] === keys.vKept[1],

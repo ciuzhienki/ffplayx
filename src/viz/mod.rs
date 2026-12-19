@@ -4,7 +4,9 @@
 
 mod bars;
 mod catch_up;
+mod chroma;
 mod frame;
+mod history;
 mod low_band;
 mod pacing;
 mod persistence;
@@ -13,18 +15,23 @@ mod rdft;
 mod reassigned;
 mod spectrum;
 mod stage;
+mod stereo;
 mod vectorscope;
+mod waves;
 mod windowed;
 
 pub use bars::Bars;
 pub use catch_up::CatchUp;
+pub use chroma::Chroma;
 pub use frame::{Blend, Frame, Rect, brightness_to_alpha};
 pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
 pub use persistence::Persistence;
 pub use rdft::Rdft;
 pub use reassigned::Reassigned;
 pub use stage::{Layer, Stage, Update};
+pub use stereo::Stereo;
 pub use vectorscope::Vectorscope;
+pub use waves::Waves;
 
 /// FFplay draws from 16-bit samples, so float samples are scaled to that range first.
 const SAMPLE_SCALE: f32 = 32768.0;
@@ -49,7 +56,14 @@ pub struct Samples<'a> {
     pub sample_rate: f32,
 }
 
-impl Samples<'_> {
+impl<'a> Samples<'a> {
+    /// Returns up to the newest `count` samples of each channel, as many of each.
+    fn newest(self, count: usize) -> (&'a [f32], &'a [f32]) {
+        let count = count.min(self.left.len()).min(self.right.len());
+        let tail = |channel: &'a [f32]| channel.split_at(channel.len() - count).1;
+        (tail(self.left), tail(self.right))
+    }
+
     /// Only exact digital silence can skip an analysis without changing faint details.
     fn is_silent(self) -> bool {
         self.left

@@ -6,6 +6,7 @@ use super::Player;
 #[cfg(feature = "desktop")]
 use super::entry::SubtitleSource;
 use crate::i18n::t;
+use crate::visual::Visual;
 
 pub struct StatsSection {
     pub title: &'static str,
@@ -236,10 +237,6 @@ impl Player {
         let Some(stats) = stats.filter(|s| !s.layers.is_empty()) else {
             return vec![t!("none").to_string()];
         };
-        let reference = (self.reference_rate)().map_or_else(
-            || t!("the output's rate").to_string(),
-            |r| format!("{r:.0} Hz"),
-        );
         let mut lines: Vec<String> = stats
             .layers
             .iter()
@@ -255,16 +252,44 @@ impl Player {
                 )
             })
             .collect();
-        lines.push(format!(
-            "spectrum of {:.0} Hz audio drawn for {reference}, last draw {:.2} ms",
-            stats.sample_rate, stats.draw_ms
-        ));
+        let trace_only = stats.layers.iter().all(|layer| {
+            matches!(
+                Visual::from_key(&layer.key),
+                Some(Visual::Waves | Visual::Vectorscope)
+            )
+        });
+        let uses_file_rate = stats.layers.iter().find(|layer| {
+            matches!(
+                Visual::from_key(&layer.key),
+                Some(Visual::Spectrogram | Visual::Persistence | Visual::Bars)
+            )
+        });
+        let audio = format!("{:.0} Hz audio", stats.sample_rate);
+        let analysis = if let Some(layer) = uses_file_rate {
+            let reference = (self.reference_rate)().map_or_else(
+                || t!("the output's rate").to_string(),
+                |r| format!("{r:.0} Hz"),
+            );
+            if stats
+                .layers
+                .iter()
+                .any(|l| l.key == Visual::Reassigned.key())
+            {
+                format!("{audio}, {} drawn for {reference}", layer.key)
+            } else {
+                format!("spectrum of {audio} drawn for {reference}")
+            }
+        } else {
+            audio
+        };
+        lines.push(format!("{analysis}, last draw {:.2} ms", stats.draw_ms));
         let (period, frames) = stats.column;
         let ms = period * 1000.0;
+        let unit = if trace_only { "trace" } else { "column" };
         lines.push(match frames {
-            Some(1) => format!("a column each frame of the display, {ms:.1} ms"),
-            Some(n) => format!("a column every {n} frames of the display, {ms:.1} ms"),
-            None => format!("a column every {ms:.1} ms, until the frame of the display is known"),
+            Some(1) => format!("a {unit} each frame of the display, {ms:.1} ms"),
+            Some(n) => format!("a {unit} every {n} frames of the display, {ms:.1} ms"),
+            None => format!("a {unit} every {ms:.1} ms, until the frame of the display is known"),
         });
         lines
     }

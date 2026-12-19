@@ -8,9 +8,6 @@ use super::{Frame, Rect};
 /// The most pixels the frame has: the whole picture changes every period, so a large screen draws fewer pixels, which the canvas stretches into a soft glow.
 const MAX_PIXELS: u32 = 960 * 540;
 
-/// The seconds in which the glow fades to about a third.
-const AFTERGLOW: f64 = 0.8;
-
 /// How fast the glow grows bright as it builds up.
 const GAIN: f32 = 0.3;
 
@@ -62,7 +59,7 @@ pub(super) fn frame_size(width: u32, height: u32) -> (u32, u32) {
     (shrink(width), shrink(height))
 }
 
-/// A short horizontal run of pixels, so a bright point does not keep a whole row active.
+/// A short run of pixels, so a bright point does not keep a whole row or column active.
 const RUN: usize = 32;
 
 #[derive(Clone, Copy, Default)]
@@ -71,10 +68,18 @@ struct Run {
     shown_dark: bool,
 }
 
+#[derive(Default)]
+enum Trace {
+    #[default]
+    Spectrum,
+    Waveform,
+}
+
 /// The glow of each pixel, one layer a channel, colored as FFplay colors the spectrogram: red is the left channel, green the right, and blue their average, so where both glow the picture is gray to white.
 #[derive(Default)]
 pub(super) struct Phosphor {
-    /// The glow of each pixel, row by row from the top, for each channel.
+    trace: Trace,
+    /// The spectrum uses horizontal runs. The oscilloscope stores columns together so each stroke and its glow touch consecutive pixels.
     glow: [Vec<f32>; 2],
     size: (u32, u32),
     runs: Vec<Run>,
@@ -82,8 +87,19 @@ pub(super) struct Phosphor {
 }
 
 impl Phosphor {
+    pub fn waveform() -> Self {
+        Self {
+            trace: Trace::Waveform,
+            ..Self::default()
+        }
+    }
+
     /// Matches the screen to a frame of `width` by `height` pixels; a new size starts dark. Returns whether the size changed.
     pub fn fit(&mut self, width: u32, height: u32) -> bool {
+        let (width, height) = match self.trace {
+            Trace::Spectrum => (width, height),
+            Trace::Waveform => (height, width),
+        };
         if self.size == (width, height) {
             return false;
         }
@@ -101,7 +117,12 @@ impl Phosphor {
 
     /// Fades the glow by what `seconds` take from it. Glow too faint to ever show again goes out, rather than fade on into the subnormal numbers, which are many times slower to compute with, about 70 seconds after it was lit.
     pub fn fade(&mut self, seconds: f64) {
-        let fade = (-seconds / AFTERGLOW).exp() as f32;
+        // A spectrum builds up over many notes. A waveform keeps just the last few sweeps.
+        let lifetime = match self.trace {
+            Trace::Spectrum => 0.8,
+            Trace::Waveform => 0.028,
+        };
+        let fade = (-seconds / lifetime).exp() as f32;
         let width = self.size.0 as usize;
         if width == 0 {
             return;
@@ -155,6 +176,43 @@ impl Phosphor {
         }
     }
 
+    /// Adds a vertical stroke to a waveform. A long stroke crosses several runs. Track the peak just once per run.
+    pub fn stroke(&mut self, ch: usize, x: u32, top: u32, bottom: u32, amount: f32) {
+        let (height, width) = self.size;
+        if x >= width || top > bottom || bottom >= height {
+            return;
+        }
+        let start = x as usize * height as usize;
+        let Some(mut cells) = self
+            .glow
+            .get_mut(ch)
+            .and_then(|channel| channel.get_mut(start + top as usize..=start + bottom as usize))
+        else {
+            return;
+        };
+        let row = x as usize * self.runs_per_row;
+        let Some(runs) = self
+            .runs
+            .get_mut(row + top as usize / RUN..=row + bottom as usize / RUN)
+        else {
+            return;
+        };
+        let mut count = RUN - top as usize % RUN;
+        for run in runs {
+            let (here, rest) = cells.split_at_mut(count.min(cells.len()));
+            // As in shade(), nonnegative glow has the same order as its bits. Integer min and max let the compiler process several cells at once.
+            let mut peak = run.peak.to_bits();
+            for cell in here {
+                let lit = (*cell + amount).to_bits().min(FULL_GLOW.to_bits());
+                *cell = f32::from_bits(lit);
+                peak = peak.max(lit);
+            }
+            run.peak = f32::from_bits(peak);
+            cells = rest;
+            count = RUN;
+        }
+    }
+
     /// Returns the glow of channel `ch`, row by row from the top.
     #[cfg(test)]
     pub fn channel(&self, ch: usize) -> &[f32] {
@@ -169,7 +227,62 @@ impl Phosphor {
         self.runs.fill(Run::default());
     }
 
-    /// Paints the frame, which has the size of the screen, scaling brightness with height from the bottom so lower traces fade toward black alone and toward transparent when overlaid. Rows that were black and stay black are left alone, and the rows painted are marked.
+    /// Paints waveform columns at full brightness on both sides of zero. A dark run only needs painting once.
+    pub fn paint_waves(&mut self, frame: &mut Frame) {
+        let (width, height) = (frame.width() as usize, frame.height() as usize);
+        if height == 0 || width == 0 || self.size != (frame.height(), frame.width()) {
+            return;
+        }
+        let shades: &[u8] = &SHADES;
+        let level = |g| shades.get(shade(g)).copied().unwrap_or(0);
+        let [left, right] = &self.glow;
+        let pixels = frame.pixels_mut().as_chunks_mut::<4>().0;
+        let mut painted: [Option<Rect>; 8] = [None; 8];
+        let bands = (width * height).div_ceil(65536).min(painted.len());
+        for (x, ((l, r), runs)) in left
+            .chunks_exact(height)
+            .zip(right.chunks_exact(height))
+            .zip(self.runs.chunks_exact_mut(self.runs_per_row))
+            .enumerate()
+        {
+            let mut first = height;
+            let mut end = 0;
+            for (i, ((l, r), run)) in l.chunks(RUN).zip(r.chunks(RUN)).zip(runs).enumerate() {
+                let dark = run.peak < DARK;
+                if dark && run.shown_dark {
+                    continue;
+                }
+                run.shown_dark = dark;
+                let y = i * RUN;
+                first = first.min(y);
+                end = y + l.len();
+                let mut index = y * width + x;
+                for (&a, &b) in l.iter().zip(r) {
+                    if let Some(pixel) = pixels.get_mut(index) {
+                        let [red, green, blue] = color(level(a), level(b));
+                        *pixel = [red, green, blue, 255];
+                    }
+                    index += width;
+                }
+            }
+            if first < end
+                && let Some(band) = painted.get_mut(x * bands / width)
+            {
+                let col = Rect {
+                    x: x as u32,
+                    y: first as u32,
+                    width: 1,
+                    height: (end - first) as u32,
+                };
+                *band = Some(band.map_or(col, |rect| rect.union(col)));
+            }
+        }
+        for rect in painted.into_iter().flatten() {
+            frame.mark(rect);
+        }
+    }
+
+    /// Paints a spectrum, dimming toward the bottom. Rows that were black and stay black are left alone.
     pub fn paint(&mut self, frame: &mut Frame) {
         let (width, height) = (frame.width() as usize, frame.height() as usize);
         if width == 0

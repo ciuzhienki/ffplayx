@@ -1,3 +1,7 @@
+.popup.visual-menu {
+	max-height: calc(100vh - var(--bar-height) - 32px);
+}
+
 /* A group of visuals; not `.group`, the class of the groups of buttons in the bar, which centers them. */
 .visual-menu .kind {
 	display: flex;

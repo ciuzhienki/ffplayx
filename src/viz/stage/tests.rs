@@ -285,13 +285,17 @@ fn catch_up_takes_each_layers_newest_samples_from_a_larger_window() {
 
 #[test]
 fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
-    use crate::viz::{Persistence, Rdft, Vectorscope};
+    use crate::viz::{Chroma, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves};
 
     fn setup() -> Stage<()> {
         let mut stage = Stage::default();
         stage.set_layer(Layer::new("columns", 0, Box::new(Rdft::new()), ()));
         stage.set_layer(Layer::new("glow", 1, Box::new(Persistence::new()), ()));
         stage.set_layer(Layer::new("trace", 2, Box::new(Vectorscope::new()), ()));
+        stage.set_layer(Layer::new("waves", 3, Box::new(Waves::new()), ()));
+        stage.set_layer(Layer::new("stereo", 4, Box::new(Stereo::new()), ()));
+        stage.set_layer(Layer::new("chroma", 5, Box::new(Chroma::new()), ()));
+        stage.set_layer(Layer::new("reassigned", 6, Box::new(Reassigned::new()), ()));
         stage.fit(|layer| layer.fit(129, 73));
         stage
     }
@@ -306,7 +310,7 @@ fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
         });
     };
     let (mut batch, mut single) = (setup(), setup());
-    for start in [24000, 27840] {
+    for start in [24000, 27840, 31680, 35520] {
         advance(&mut batch, start + 4 * 960, 4);
         for i in 1..=4 {
             advance(&mut single, start + i * 960, 1);
@@ -314,7 +318,13 @@ fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
         for (a, b) in batch.layers.iter_mut().zip(&mut single.layers) {
             assert!(a.frame.pixels() == b.frame.pixels(), "{}", a.key);
             let update = a.update(Blend::Opaque);
-            assert_eq!(update.rects.len(), 1, "{}", a.key);
+            if a.key == "reassigned" && start > 24000 {
+                // Four steps still need only one upload each for full columns and bass corrections.
+                assert_eq!(update.rects.len(), 2, "{:?}", update.rects);
+                assert!(update.rects[0].height > update.rects[1].height);
+            } else {
+                assert_eq!(update.rects.len(), 1, "{}", a.key);
+            }
             if a.key == "columns" {
                 assert_eq!(update.rects[0].width, 4);
             }

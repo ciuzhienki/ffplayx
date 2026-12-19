@@ -82,7 +82,7 @@ CI runs `mise run ci` and `mise run smoke` on Fedora, and on release tags publis
 
 <!-- The few choices that a newcomer would question, each with its problem, the rejected alternative, and the trade-off. By default, write: "There are none so far." -->
 
-Devices often run at 48 kHz in arbitrary window sizes, whereas FFplay derives its FFT window and visible band from the file's sample rate and window height. `viz` keeps the device rate, sizes its FFT to match FFplay's time span at the file's rate, maps bins from `screen.height`, and fills late frames from older audio (`viz::CatchUp`) so stalls leave no flat bands.
+Devices often run at 48 kHz in arbitrary window sizes, whereas FFplay derives its FFT window and visible band from the file's sample rate and window height. The default spectrogram, bars and persistence spectrum size their FFT windows to match FFplay's time span at the file rate. The reassigned spectrogram uses the output rate for both frequency and time. The screen height still sets the visible band. To keep up during playback, this layer keeps the full time axis but draws up to 720 rows. At 48 kHz the short window stops at 2048 samples. Higher output rates allow a longer window so that successive windows still overlap. Switching file rates keeps the same FFT plan. All layers use older audio to fill late frames (`viz::CatchUp`).
 
 Drawing in HiDPI device pixels sharpened single dark specks instead of matching SDL linear scaling, and CSS `mix-blend-mode: screen` dropped Chromium to 20 fps without a GPU. Drawing in CSS pixels and compositing overlays via `viz::brightness_to_alpha` keeps 60 fps while staying pixel-identical to FFplay.
 
