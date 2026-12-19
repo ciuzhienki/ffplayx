@@ -3,14 +3,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use ffmpeg::format::Pixel;
 use ffmpeg::format::stream::Disposition;
 use ffmpeg::media::Type;
-use ffmpeg::software::scaling::Context as Scaler;
+use ffmpeg::software::scaling::Flags;
 use ffmpeg::{Rational, frame};
 use ffmpeg_next as ffmpeg;
 
 use super::problems::{Failure, Wanted, Warning, open_input};
+use super::scale::VideoScaler;
 use super::subtitles::{self, EmbeddedCue, EmbeddedTrack};
 use super::tempo::AudioFilter;
 
@@ -88,7 +88,7 @@ pub(super) struct VideoStream {
     pub(super) rate_known: bool,
     pub(super) last_pts: f64,
     pub(super) decoder: ffmpeg::decoder::Video,
-    pub(super) scaler: Option<(Pixel, u32, u32, Pixel, u32, u32, Scaler)>,
+    pub(super) scaler: VideoScaler,
     pub(super) native_size: (u32, u32),
 }
 
@@ -355,24 +355,36 @@ impl OpenedMedia {
         if let Some(v) = &mut self.video
             && v.decoder.send_eof().is_ok()
         {
-            let mut decoded = frame::Video::empty();
-            while v.decoder.receive_frame(&mut decoded).is_ok() {
-                let pts = decoded
-                    .timestamp()
-                    .map(|t| t as f64 * tb_sec(v.time_base))
-                    .unwrap_or(v.last_pts + v.frame_step);
-                v.last_pts = pts;
-                if self
-                    .seek_target
-                    .is_some_and(|target| before_target(pts, target, v.frame_step))
-                {
-                    continue;
-                }
-                self.video_queue
-                    .push_back((pts, std::mem::replace(&mut decoded, frame::Video::empty())));
-            }
+            self.receive_video();
         }
         sound
+    }
+
+    /// Queue pictures from a packet or the final decoder flush, applying the same seek and clock rules.
+    pub(super) fn receive_video(&mut self) {
+        let Some(v) = &mut self.video else { return };
+        let mut decoded = frame::Video::empty();
+        while v.decoder.receive_frame(&mut decoded).is_ok() {
+            let pts = decoded
+                .timestamp()
+                .map(|t| t as f64 * tb_sec(v.time_base))
+                .unwrap_or(v.last_pts + v.frame_step);
+            v.last_pts = pts;
+            if self
+                .seek_target
+                .is_some_and(|target| before_target(pts, target, v.frame_step))
+            {
+                continue;
+            }
+            // Decoding up to the target of an exact seek must not make the first picture late.
+            if self.audio.is_none() && !self.clock_anchored {
+                self.video_clock_base = self.seek_target.unwrap_or(pts).max(0.0);
+                self.video_clock_since = Instant::now();
+                self.clock_anchored = true;
+            }
+            self.video_queue
+                .push_back((pts, std::mem::replace(&mut decoded, frame::Video::empty())));
+        }
     }
 }
 
@@ -415,7 +427,7 @@ fn open_video(stream: &ffmpeg::format::stream::Stream) -> Result<Option<VideoStr
             rate_known,
             last_pts: 0.0,
             decoder,
-            scaler: None,
+            scaler: VideoScaler::new(Flags::FAST_BILINEAR),
             native_size,
         }),
     )

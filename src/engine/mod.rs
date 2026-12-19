@@ -7,6 +7,7 @@ pub mod meta;
 mod payload;
 mod preview;
 mod problems;
+mod scale;
 mod snapshot;
 mod sub_ahead;
 pub mod subtitles;
@@ -216,8 +217,16 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Reads just the fields needed for a poll. The snapshot is locked for the call, so do not update the UI or call back into the engine from the reader.
+    pub fn read_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
+        match self.snapshot.lock() {
+            Ok(snapshot) => read(&snapshot),
+            Err(_) => read(&Snapshot::default()),
+        }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
+        self.read_snapshot(Clone::clone)
     }
 
     /// Returns whether `snap` came after the decoding thread handled each command sent so far; until then, what it says of pausing may be older than the last play or pause.

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 #[cfg(feature = "desktop")]
 use std::path::{Path, PathBuf};
 
@@ -11,38 +12,86 @@ use crate::media_types::{self, Kind};
 use crate::playlist::format;
 use crate::subtitle;
 
-#[cfg(feature = "web")]
-pub(super) fn resolve_local_item(picked: &[Picked], location: &str) -> Option<LocalFile> {
-    find_file(picked, location)
+/// An import or a retry looks up many entries in the same set of picked files.
+/// Only build the index if a location cannot be resolved directly on disk.
+pub(super) struct FileIndex<'a> {
+    picked: &'a [Picked],
+    names: Option<HashMap<String, Vec<Candidate<'a>>>>,
 }
 
-#[cfg(feature = "desktop")]
-pub(super) fn resolve_local_item(
-    picked: &[Picked],
-    location: &str,
-    base_dir: Option<&Path>,
-) -> Option<LocalFile> {
-    let decoded;
-    let path_str = if location.starts_with("file://")
-        && let Ok(url) = url::Url::parse(location)
-        && let Ok(p) = url.to_file_path()
-    {
-        decoded = p;
-        return decoded.is_file().then_some(decoded);
-    } else {
-        location
-    };
-    let direct = Path::new(path_str);
-    if direct.is_file() {
-        return Some(direct.to_path_buf());
-    }
-    if let Some(base) = base_dir {
-        let joined = base.join(path_str);
-        if joined.is_file() {
-            return Some(joined);
+struct Candidate<'a> {
+    parts: Vec<String>,
+    file: &'a LocalFile,
+}
+
+impl<'a> FileIndex<'a> {
+    pub(super) fn new(picked: &'a [Picked]) -> Self {
+        Self {
+            picked,
+            names: None,
         }
     }
-    find_file(picked, location)
+
+    pub(super) fn resolve(
+        &mut self,
+        location: &str,
+        #[cfg(feature = "desktop")] base_dir: Option<&Path>,
+    ) -> Option<LocalFile> {
+        #[cfg(feature = "desktop")]
+        {
+            if location.starts_with("file://")
+                && let Ok(url) = url::Url::parse(location)
+                && let Ok(path) = url.to_file_path()
+            {
+                return path.is_file().then_some(path);
+            }
+            let direct = Path::new(location);
+            if direct.is_file() {
+                return Some(direct.to_path_buf());
+            }
+            if let Some(base) = base_dir
+                && !direct.is_absolute()
+            {
+                let joined = base.join(direct);
+                if joined.is_file() {
+                    return Some(joined);
+                }
+            }
+        }
+        self.find(location)
+    }
+
+    pub(super) fn find(&mut self, location: &str) -> Option<LocalFile> {
+        let names = self.names.get_or_insert_with(|| {
+            let mut names = HashMap::new();
+            for picked in self.picked {
+                if subtitle::has_subtitle_extension(&picked.path) {
+                    continue;
+                }
+                let parts = format::components(&picked.path);
+                if let Some(name) = parts.last() {
+                    names
+                        .entry(name.to_ascii_lowercase())
+                        .or_insert_with(Vec::new)
+                        .push(Candidate {
+                            parts,
+                            file: &picked.file,
+                        });
+                }
+            }
+            names
+        });
+        if names.is_empty() {
+            return None;
+        }
+        let wanted = format::components(location);
+        // Ties still go to the last file picked, in the same order as the original list.
+        names
+            .get(&wanted.last()?.to_ascii_lowercase())?
+            .iter()
+            .max_by_key(|c| format::match_score(&wanted, &c.parts))
+            .map(|c| c.file.clone())
+    }
 }
 
 #[cfg(feature = "web")]
@@ -79,22 +128,6 @@ pub(super) fn is_playlist(path: &str) -> bool {
     media_types::kind(path) == Some(Kind::Playlist)
 }
 
-pub(super) fn find_file(picked: &[Picked], location: &str) -> Option<LocalFile> {
-    let wanted = format::components(location);
-    picked
-        .iter()
-        .filter(|p| !subtitle::has_subtitle_extension(&p.path))
-        .map(|p| {
-            (
-                format::match_score(&wanted, &format::components(&p.path)),
-                p,
-            )
-        })
-        .filter(|(score, _)| *score > 0)
-        .max_by_key(|(score, _)| *score)
-        .map(|(_, p)| p.file.clone())
-}
-
 #[cfg(feature = "web")]
 pub(super) async fn read_text(file: &File) -> Result<String, String> {
     let text = JsFuture::from(file.text())
@@ -112,4 +145,37 @@ pub(super) async fn read_text(path: &Path) -> Result<String, String> {
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_matches_keep_directory_priority_case_folding_and_pick_order() {
+        let picked = [
+            "A/My Song.ogg",
+            "B/My Song.ogg",
+            "C/MY SONG.OGG",
+            "C/text.srt",
+        ]
+        .map(|path| Picked {
+            path: path.into(),
+            file: path.into(),
+            from_folder: true,
+        });
+        let mut index = FileIndex::new(&picked);
+        assert_eq!(
+            index.find(r"D:\old\a\my song.ogg"),
+            Some(picked[0].file.clone())
+        );
+        assert_eq!(
+            index.find("file:///old/b/My%20Song.ogg"),
+            Some(picked[1].file.clone())
+        );
+        assert_eq!(index.find("My Song.ogg"), Some(picked[2].file.clone()));
+        assert_eq!(index.find("C/text.srt"), None);
+        assert_eq!(index.find("other.ogg"), None);
+        assert_eq!(index.find("./"), None);
+    }
 }

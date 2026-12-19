@@ -4,10 +4,7 @@ use std::f64::consts::TAU;
 
 use super::spectrum::{Analyzer, LOG_MIN_HZ, color};
 use super::windowed::{Windowed, widen};
-use super::{Frame, Rect, Samples, Visualizer};
-
-/// Limits how many columns one call may add, as [`Rdft`](crate::viz::Rdft) does.
-const MAX_COLUMNS_PER_DRAW: u32 = 4;
+use super::{Cadence, Frame, Rect, Samples, Visualizer};
 
 /// The most columns that energy may move back or ahead in time; a longer window than the columns of a slow display allow moves less far.
 const MAX_REACH: usize = 6;
@@ -38,8 +35,7 @@ struct Move {
 ///
 /// Rows follow pitch, from 20 Hz at the bottom, so each octave gets the same room; the analysis is that of [`Rdft`](crate::viz::Rdft), and with it the reference height and rate. Colors are those of FFplay: red is the left channel, green the right, and blue their average, so centered sound draws gray to white.
 pub struct Reassigned {
-    period: f64,
-    pending: f64,
+    cadence: Cadence,
     xpos: u32,
     /// Sizes the window as FFplay does; it does not analyze.
     sizing: Analyzer,
@@ -59,12 +55,11 @@ pub struct Reassigned {
 }
 
 impl Reassigned {
-    pub const DEFAULT_PERIOD: f64 = 0.02;
+    pub const DEFAULT_PERIOD: f64 = super::Rdft::DEFAULT_PERIOD;
 
     pub fn new() -> Self {
         Self {
-            period: Self::DEFAULT_PERIOD,
-            pending: 0.0,
+            cadence: Cadence::default(),
             xpos: 0,
             sizing: Analyzer::new(),
             windowed: Windowed::new(),
@@ -92,7 +87,7 @@ impl Reassigned {
         self.moves.clear();
         let rate = f64::from(samples.sample_rate);
         let len = self.sizing.window_len(height, samples.sample_rate);
-        if rate <= 0.0 || len < 4 {
+        if rate <= 0.0 || len < 4 || samples.is_silent() {
             return;
         }
         let padded = len * PAD;
@@ -172,7 +167,7 @@ impl Reassigned {
                 {
                     let row = row_at(bin) as f32;
                     self.moves.push(Move {
-                        column: (late / rate / self.period) as f32,
+                        column: (late / rate / self.cadence.period()) as f32,
                         rows: (row, row),
                         ch,
                         energy,
@@ -310,22 +305,13 @@ impl Visualizer for Reassigned {
         if width == 0 || height == 0 {
             return;
         }
-        self.pending += elapsed.max(0.0);
-        let due = ((self.pending + 1e-9) / self.period).floor();
-        if due < 1.0 {
+        let Some(columns) = self.cadence.advance(elapsed) else {
             return;
-        }
-        let columns = if due > f64::from(MAX_COLUMNS_PER_DRAW) {
-            self.pending = 0.0;
-            MAX_COLUMNS_PER_DRAW
-        } else {
-            self.pending = (self.pending - due * self.period).max(0.0);
-            due as u32
         };
 
         let len = self.sizing.window_len(height, samples.sample_rate);
         let half = len as f64 / 2.0 / f64::from(samples.sample_rate.max(1.0));
-        let reach = ((half / self.period).ceil() as usize).clamp(1, MAX_REACH);
+        let reach = ((half / self.cadence.period()).ceil() as usize).clamp(1, MAX_REACH);
         if reach != self.reach || self.ring.first().map(Vec::len) != Some(height as usize) {
             self.reach = reach;
             self.ring = vec![vec![[0.0; 2]; height as usize]; 2 * reach + 1];
@@ -353,14 +339,11 @@ impl Visualizer for Reassigned {
     }
 
     fn set_period(&mut self, period: f64) {
-        if period > 0.0 {
-            self.period = period;
-            self.pending = 0.0;
-        }
+        self.cadence.set_period(period);
     }
 
     fn reset(&mut self) {
-        self.pending = 0.0;
+        self.cadence.reset();
         self.xpos = 0;
         self.drawn = 0;
         for column in &mut self.ring {

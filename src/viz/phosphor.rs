@@ -8,9 +8,6 @@ use super::{Frame, Rect};
 /// The most pixels the frame has: the whole picture changes every period, so a large screen draws fewer pixels, which the canvas stretches into a soft glow.
 const MAX_PIXELS: u32 = 960 * 540;
 
-/// Limits how many periods one call catches up on after a stall.
-pub(super) const MAX_PERIODS_PER_DRAW: f64 = 4.0;
-
 /// The seconds in which the glow fades to about a third.
 const AFTERGLOW: f64 = 0.8;
 
@@ -65,16 +62,23 @@ pub(super) fn frame_size(width: u32, height: u32) -> (u32, u32) {
     (shrink(width), shrink(height))
 }
 
+/// A short horizontal run of pixels, so a bright point does not keep a whole row active.
+const RUN: usize = 32;
+
+#[derive(Clone, Copy, Default)]
+struct Run {
+    peak: f32,
+    shown_dark: bool,
+}
+
 /// The glow of each pixel, one layer a channel, colored as FFplay colors the spectrogram: red is the left channel, green the right, and blue their average, so where both glow the picture is gray to white.
 #[derive(Default)]
 pub(super) struct Phosphor {
     /// The glow of each pixel, row by row from the top, for each channel.
     glow: [Vec<f32>; 2],
     size: (u32, u32),
-    /// The brightest glow in each row in either channel, or more; zero once the row has faded out.
-    row_peak: Vec<f32>,
-    /// Whether the frame shows each row all black, so that painting it black again changes nothing.
-    shown_dark: Vec<bool>,
+    runs: Vec<Run>,
+    runs_per_row: usize,
 }
 
 impl Phosphor {
@@ -84,9 +88,14 @@ impl Phosphor {
             return false;
         }
         self.size = (width, height);
-        self.glow = std::array::from_fn(|_| vec![0.0; width as usize * height as usize]);
-        self.row_peak = vec![0.0; height as usize];
-        self.shown_dark = vec![false; height as usize];
+        self.runs_per_row = (width as usize).div_ceil(RUN);
+        for channel in &mut self.glow {
+            channel.clear();
+            channel.resize(width as usize * height as usize, 0.0);
+        }
+        self.runs.clear();
+        self.runs
+            .resize(self.runs_per_row * height as usize, Run::default());
         true
     }
 
@@ -94,27 +103,32 @@ impl Phosphor {
     pub fn fade(&mut self, seconds: f64) {
         let fade = (-seconds / AFTERGLOW).exp() as f32;
         let width = self.size.0 as usize;
-        for (y, peak) in self.row_peak.iter_mut().enumerate() {
-            if *peak == 0.0 {
-                continue;
-            }
-            *peak *= fade;
-            let out = *peak < GONE;
-            for glow in &mut self.glow {
-                let Some(row) = glow.get_mut(y * width..(y + 1) * width) else {
-                    continue;
-                };
-                if out {
-                    row.fill(0.0);
+        if width == 0 {
+            return;
+        }
+        let [left, right] = &mut self.glow;
+        for ((left, right), runs) in left
+            .chunks_exact_mut(width)
+            .zip(right.chunks_exact_mut(width))
+            .zip(self.runs.chunks_exact_mut(self.runs_per_row))
+        {
+            for ((l, r), run) in left.chunks_mut(RUN).zip(right.chunks_mut(RUN)).zip(runs) {
+                if run.peak == 0.0 {
                     continue;
                 }
-                for cell in row {
-                    let faded = *cell * fade;
-                    *cell = if faded < GONE { 0.0 } else { faded };
+                run.peak *= fade;
+                if run.peak < GONE {
+                    run.peak = 0.0;
+                    l.fill(0.0);
+                    r.fill(0.0);
+                    continue;
                 }
-            }
-            if out {
-                *peak = 0.0;
+                for channel in [l, r] {
+                    for cell in channel {
+                        let faded = *cell * fade;
+                        *cell = if faded < GONE { 0.0 } else { faded };
+                    }
+                }
             }
         }
     }
@@ -129,14 +143,15 @@ impl Phosphor {
             return;
         }
         for y in top..=bottom.min(height.saturating_sub(1)) {
-            let (Some(cell), Some(peak)) = (
+            let (Some(cell), Some(run)) = (
                 glow.get_mut(y as usize * width as usize + x as usize),
-                self.row_peak.get_mut(y as usize),
+                self.runs
+                    .get_mut(y as usize * self.runs_per_row + x as usize / RUN),
             ) else {
                 continue;
             };
             *cell = (*cell + amount).min(FULL_GLOW);
-            *peak = peak.max(*cell);
+            run.peak = run.peak.max(*cell);
         }
     }
 
@@ -151,8 +166,7 @@ impl Phosphor {
         for glow in &mut self.glow {
             glow.fill(0.0);
         }
-        self.row_peak.fill(0.0);
-        self.shown_dark.fill(false);
+        self.runs.fill(Run::default());
     }
 
     /// Paints the frame, which has the size of the screen, scaling brightness with height from the bottom so lower traces fade toward black alone and toward transparent when overlaid. Rows that were black and stay black are left alone, and the rows painted are marked.
@@ -167,50 +181,70 @@ impl Phosphor {
         // Once, rather than for each pixel, which would check every time that the table is built.
         let shades: &[u8] = &SHADES;
         let [left, right] = &self.glow;
-        let mut painted: Option<(usize, usize)> = None;
-        for (y, (((row_pixels, row_l), row_r), (&peak, shown_dark))) in frame
+        // Bound the number of canvas uploads while excluding dark margins around a sparse trace.
+        // Small frames fit in one band. A full-sized screen needs at most eight.
+        let mut painted: [Option<Rect>; 8] = [None; 8];
+        let bands = (width * height).div_ceil(65536).min(painted.len());
+        for (y, (((row_pixels, row_l), row_r), runs)) in frame
             .pixels_mut()
             .chunks_exact_mut(width * 4)
             .zip(left.chunks_exact(width))
             .zip(right.chunks_exact(width))
-            .zip(self.row_peak.iter().zip(self.shown_dark.iter_mut()))
+            .zip(self.runs.chunks_exact_mut(self.runs_per_row))
             .enumerate()
         {
-            // Below one shade, a pixel is black.
-            let dark = peak < DARK;
-            if dark && *shown_dark {
-                continue;
-            }
-            *shown_dark = dark;
-            painted = Some(painted.map_or((y, y), |(first, _)| (first, y)));
-            let pixels = row_pixels.as_chunks_mut::<4>().0;
-            if dark {
-                pixels.fill([0, 0, 0, 255]);
-                continue;
-            }
             // The scale of the row in 16-bit fixed point, which rounds a level as `f32::round` does without its call to the C library, which it is on `x86-64` and in WebAssembly.
             let scale = ((height - y) as f32 / height as f32 * 65536.0) as u32;
             let level = |glow: f32| {
                 let base = u32::from(shades.get(shade(glow)).copied().unwrap_or(0));
                 ((base * scale + 0x8000) >> 16) as u8
             };
-            for ((pixel, &l), &r) in pixels.iter_mut().zip(row_l).zip(row_r) {
-                // Most of the picture is dark. A glow is not negative, so its bits compare as it does.
-                let [red, green, blue] = if l.to_bits().max(r.to_bits()) < DARK.to_bits() {
-                    [0, 0, 0]
-                } else {
-                    color(level(l), level(r))
+            let mut first = width;
+            let mut end = 0;
+            for (i, (((pixels, l), r), run)) in row_pixels
+                .as_chunks_mut::<4>()
+                .0
+                .chunks_mut(RUN)
+                .zip(row_l.chunks(RUN))
+                .zip(row_r.chunks(RUN))
+                .zip(runs)
+                .enumerate()
+            {
+                let dark = run.peak < DARK;
+                if dark && run.shown_dark {
+                    continue;
+                }
+                run.shown_dark = dark;
+                first = first.min(i * RUN);
+                end = i * RUN + pixels.len();
+                if dark {
+                    pixels.fill([0, 0, 0, 255]);
+                    continue;
+                }
+                for ((pixel, &l), &r) in pixels.iter_mut().zip(l).zip(r) {
+                    // Most of the picture is dark. A glow is not negative, so its bits compare as it does.
+                    let [red, green, blue] = if l.to_bits().max(r.to_bits()) < DARK.to_bits() {
+                        [0, 0, 0]
+                    } else {
+                        color(level(l), level(r))
+                    };
+                    *pixel = [red, green, blue, 255];
+                }
+            }
+            if first < end
+                && let Some(band) = painted.get_mut(y * bands / height)
+            {
+                let row = Rect {
+                    x: first as u32,
+                    y: y as u32,
+                    width: (end - first) as u32,
+                    height: 1,
                 };
-                *pixel = [red, green, blue, 255];
+                *band = Some(band.map_or(row, |rect| rect.union(row)));
             }
         }
-        if let Some((first, last)) = painted {
-            frame.mark(Rect {
-                x: 0,
-                y: first as u32,
-                width: width as u32,
-                height: (last - first + 1) as u32,
-            });
+        for rect in painted.into_iter().flatten() {
+            frame.mark(rect);
         }
     }
 }

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use dioxus::core::spawn_forever;
 use dioxus::html::FileData;
 use dioxus::prelude::*;
@@ -24,40 +26,40 @@ use ffplayx::noted::OrNote;
 const DELAY_STEP: f64 = 0.1;
 
 impl Player {
-    pub(super) fn attach_subtitles(self, candidates: Vec<Picked>) {
-        let Some(entry) = self.playlist.peek().current().cloned() else {
+    pub(super) fn attach_subtitles(self, candidates: &[Picked]) {
+        let list = self.playlist.peek();
+        let Some(entry) = list.current() else {
             return;
         };
-        let matches: Vec<(String, Picked)> = candidates
-            .iter()
-            .filter(|p| subtitle::has_subtitle_extension(&p.path))
-            // The entry loads its own subtitles itself.
-            .filter(|p| !entry.subtitles.contains(&attached(p.file.clone())))
-            .filter_map(|p| {
-                subtitle::label_for(&entry.path, &p.path).map(|label| (label, p.clone()))
-            })
-            .collect();
-        for (label, picked) in matches {
-            self.add_subtitle(entry.id, label, picked.file, false);
+        for picked in candidates {
+            if subtitle::has_subtitle_extension(&picked.path)
+                && let Some(label) = subtitle::label_for(&entry.path, &picked.path)
+                && !entry.subtitles.contains(&attached(picked.file.clone()))
+            {
+                self.add_subtitle(entry.id, label, picked.file.clone(), false);
+            }
         }
         #[cfg(feature = "desktop")]
         if let super::Media::File(path) = &entry.media
             && let Some(dir) = path.parent()
             && let Ok(entries) = std::fs::read_dir(dir)
         {
-            let mut sidecars: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            let mut sidecars: Vec<_> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter_map(|sidecar| {
+                    let path = sidecar.to_string_lossy();
+                    if !subtitle::has_subtitle_extension(&path) {
+                        return None;
+                    }
+                    let label = subtitle::label_for(&entry.path, &path)?;
+                    (!candidates.iter().any(|c| c.file == sidecar) && sidecar.is_file())
+                        .then_some((sidecar, label))
+                })
+                .collect();
             sidecars.sort();
-            for sidecar in sidecars {
-                if !sidecar.is_file() {
-                    continue;
-                }
-                let spath = sidecar.to_string_lossy().into_owned();
-                if subtitle::has_subtitle_extension(&spath)
-                    && let Some(label) = subtitle::label_for(&entry.path, &spath)
-                    && !candidates.iter().any(|c| c.file == sidecar)
-                {
-                    self.add_subtitle(entry.id, label, sidecar, false);
-                }
+            for (sidecar, label) in sidecars {
+                self.add_subtitle(entry.id, label, sidecar, false);
             }
         }
     }
@@ -79,14 +81,14 @@ impl Player {
         let Some(current) = self.playlist.peek().current().map(|e| e.id) else {
             return;
         };
-        let named = |p: &Picked| {
-            self.playlist
-                .peek()
-                .items()
-                .any(|e| subtitle::label_for(&e.path, &p.path).is_some())
+        let (named, unnamed): (Vec<Picked>, Vec<Picked>) = {
+            let list = self.playlist.peek();
+            let media: HashSet<_> = list.items().map(|e| subtitle::stem(&e.path)).collect();
+            files
+                .into_iter()
+                .partition(|p| subtitle::media_stems(&p.path).any(|name| media.contains(name)))
         };
-        let (named, unnamed): (Vec<Picked>, Vec<Picked>) = files.into_iter().partition(named);
-        self.attach_subtitles(named);
+        self.attach_subtitles(&named);
         self.keep_subtitles(current, unnamed.into_iter().map(|p| p.file).collect());
     }
 
@@ -115,12 +117,13 @@ impl Player {
         }
     }
 
-    pub fn picked_subtitles(&self) -> Vec<String> {
+    pub fn picked_subtitles(&self) -> HashSet<String> {
         self.picked
             .read()
             .iter()
             .filter(|p| subtitle::has_subtitle_extension(&p.path))
-            .map(|p| p.path.clone())
+            .flat_map(|p| subtitle::media_stems(&p.path))
+            .map(str::to_owned)
             .collect()
     }
 
@@ -143,7 +146,7 @@ impl Player {
                     return;
                 }
             };
-            let cues = subtitle::parse_cues(&vtt);
+            let summary = chosen.then(|| subtitle::parse_cues(&vtt).summary());
             let options = BlobPropertyBag::new();
             options.set_type("text/vtt");
             let parts = js_sys::Array::of1(&vtt.into());
@@ -167,7 +170,7 @@ impl Player {
                     });
                     let index = tracks.len() - 1;
                     drop(tracks);
-                    self.show_added_subtitles(index, &label, &cues, chosen);
+                    self.show_added_subtitles(index, &label, summary);
                 }
                 Err(err) => self.warn(t!("subtitle {name}: {reason}", name, reason = err)),
             }
@@ -229,7 +232,7 @@ impl Player {
                         &label
                     },
                 );
-                let summary = cues.clone();
+                let summary = chosen.then(|| cues.summary());
                 // Before the tracks inside the file, which the engine may list before the file is read, so that a subtitle file comes first however long it takes; the track that shows stays the one it was.
                 let index = tracks
                     .iter()
@@ -247,7 +250,7 @@ impl Player {
                 if let Some(shown) = shown.filter(|&shown| shown >= index) {
                     self.caption.set(Some(shown + 1));
                 }
-                self.show_added_subtitles(index, &label, &summary, chosen);
+                self.show_added_subtitles(index, &label, summary);
             }
             Err(err) => self.warn(t!("subtitle {name}: {reason}", name, reason = err)),
         }
@@ -274,23 +277,21 @@ impl Player {
     }
 
     /// Shows the subtitle track just added at `index` when the user chose it, or when it is the first; one the user chose also says how many lines it has and when they show, so that a file whose lines are all past or still to come does not look ignored.
-    fn show_added_subtitles(self, index: usize, label: &str, cues: &[subtitle::Cue], chosen: bool) {
-        if !chosen && index > 0 {
+    fn show_added_subtitles(self, index: usize, label: &str, summary: Option<subtitle::Summary>) {
+        if summary.is_none() && index > 0 {
             return;
         }
         self.select_caption(Some(index));
-        if !chosen {
+        let Some(subtitle::Summary { count, first, last }) = summary else {
             return;
-        }
-        let first = cues.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
-        let last = cues.iter().map(|c| c.end).fold(f64::NEG_INFINITY, f64::max);
-        if cues.is_empty() {
+        };
+        if count == 0 {
             self.warn(t!("subtitles {name}: no lines found", name = label));
         } else {
             self.say(t!(
                 "subtitles {name}: {count} lines, {start} to {end}",
                 name = label,
-                count = cues.len(),
+                count,
                 start = format_time(first),
                 end = format_time(last)
             ));
@@ -417,7 +418,7 @@ impl Player {
         };
         match &track.source {
             SubtitleSource::External(cues) => {
-                subtitle::active_text(cues, (self.position)() - (self.subtitle_delay)())
+                cues.active_text((self.position)() - (self.subtitle_delay)())
             }
             SubtitleSource::Embedded(stream_index) => self
                 .active_cues
@@ -432,11 +433,8 @@ impl Player {
 }
 
 /// Returns whether `entry` has subtitles of its own, or among `picked` (from [`Player::picked_subtitles`]) one named after it. Those inside its file, and on desktop those next to it on disk, show only once it plays.
-pub fn has_subtitles(entry: &Entry, picked: &[String]) -> bool {
-    !entry.subtitles.is_empty()
-        || picked
-            .iter()
-            .any(|path| subtitle::label_for(&entry.path, path).is_some())
+pub fn has_subtitles(entry: &Entry, picked: &HashSet<String>) -> bool {
+    !entry.subtitles.is_empty() || picked.contains(subtitle::stem(&entry.path))
 }
 
 pub(super) fn attached(file: LocalFile) -> AttachedSubtitle {

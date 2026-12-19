@@ -1,5 +1,6 @@
 //! Native stereo `f32` audio output through `cpal`, with an exact playback clock and a sample tap that records audio as it reaches the output device.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -21,63 +22,28 @@ const TARGET_BUFFER_FRAMES: u32 = 512;
 /// Capacity of the playback ring buffer in stereo frames (about 0.6 s at 48 kHz).
 const PLAY_RING_FRAMES: usize = 32_768;
 
-/// FIFO queue of interleaved stereo `f32` frames between the decoder and the audio callback.
+/// Frames stay in stereo pairs even when a write wraps around the ring.
 struct Queue {
-    buf: Vec<f32>,
-    read: usize,
-    write: usize,
-    len: usize,
+    frames: VecDeque<[f32; 2]>,
 }
 
 impl Queue {
-    fn new(frames: usize) -> Self {
+    fn new(capacity: usize) -> Self {
         Self {
-            buf: vec![0.0; frames * 2],
-            read: 0,
-            write: 0,
-            len: 0,
+            frames: VecDeque::with_capacity(capacity),
         }
-    }
-
-    fn capacity_frames(&self) -> usize {
-        self.buf.len() / 2
-    }
-
-    fn queued_frames(&self) -> usize {
-        self.len / 2
     }
 
     fn push_interleaved(&mut self, samples: &[f32]) -> usize {
-        let cap = self.buf.len();
-        let free = cap - self.len;
-        let count = samples.len().min(free) & !1;
-        for &s in samples.iter().take(count) {
-            if let Some(slot) = self.buf.get_mut(self.write) {
-                *slot = s;
-            }
-            self.write = (self.write + 1) % cap;
-        }
-        self.len += count;
-        count
+        let free = self.frames.capacity() - self.frames.len();
+        let pairs = samples.as_chunks::<2>().0;
+        let count = free.min(pairs.len());
+        self.frames.extend(pairs.iter().take(count).copied());
+        count * 2
     }
 
-    fn pop_frame(&mut self) -> Option<(f32, f32)> {
-        if self.len < 2 {
-            return None;
-        }
-        let cap = self.buf.len();
-        let l = self.buf.get(self.read).copied().unwrap_or(0.0);
-        self.read = (self.read + 1) % cap;
-        let r = self.buf.get(self.read).copied().unwrap_or(0.0);
-        self.read = (self.read + 1) % cap;
-        self.len -= 2;
-        Some((l, r))
-    }
-
-    fn clear(&mut self) {
-        self.read = 0;
-        self.write = 0;
-        self.len = 0;
+    fn take(&mut self, count: usize) -> impl Iterator<Item = [f32; 2]> {
+        self.frames.drain(..count.min(self.frames.len()))
     }
 }
 
@@ -94,49 +60,74 @@ struct Shared {
 }
 
 impl Shared {
-    fn fill_output(&self, out: &mut [f32], channels: usize) {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            queue: Mutex::new(Queue::new(PLAY_RING_FRAMES)),
+            tap: Arc::new(SampleTap::new(sample_rate)),
+            paused: AtomicBool::new(true),
+            muted: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(1.0_f32.to_bits()),
+            speed_bits: AtomicU64::new(1.0_f64.to_bits()),
+            clock_base_bits: AtomicU64::new(0.0_f64.to_bits()),
+            played_frames: AtomicU64::new(0),
+            sample_rate,
+        }
+    }
+
+    /// The sound device and silent playback advance the same clock and tap the same pre-volume samples.
+    fn play(&self, queue: &mut Queue, frames: usize, mut emit: impl FnMut(f32, f32)) {
+        let now = Instant::now();
+        let start = self.tap.write_cursor();
+        let mut pos = start;
+        for [l, r] in queue.take(frames) {
+            self.tap.store_at(pos, l, r);
+            pos += 1;
+            emit(l, r);
+        }
+        if pos > start {
+            self.tap.commit_at(start, pos, now);
+            self.played_frames.fetch_add(pos - start, Ordering::Relaxed);
+        }
+    }
+
+    fn fill_output<T: Copy>(&self, out: &mut [T], channels: usize, convert: impl Fn(f32) -> T) {
+        let silence = convert(0.0);
         if self.paused.load(Ordering::Relaxed) {
-            out.fill(0.0);
+            out.fill(silence);
             return;
         }
-        let muted = self.muted.load(Ordering::Relaxed);
-        let gain = if muted {
+        let gain = if self.muted.load(Ordering::Relaxed) {
             0.0
         } else {
             f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
         };
         let Ok(mut queue) = self.queue.try_lock() else {
-            out.fill(0.0);
+            out.fill(silence);
             return;
         };
-        let now = Instant::now();
-        let block_start = self.tap.write_cursor();
-        let mut tap_pos = block_start;
-        let mut played = 0u64;
-        for frame in out.chunks_exact_mut(channels) {
-            if let Some((l, r)) = queue.pop_frame() {
-                // Feed the pre-volume signal to the visualizer tap, matching Web Audio.
-                self.tap.store_at(tap_pos, l, r);
-                tap_pos += 1;
-                match frame {
-                    [mono] => *mono = (l + r) * 0.5 * gain,
-                    [left, right, extra @ ..] => {
-                        *left = l * gain;
-                        *right = r * gain;
-                        extra.fill(0.0);
-                    }
-                    [] => {}
-                }
-                played += 1;
-            } else {
-                frame.fill(0.0);
+        let mut frames = out.chunks_exact_mut(channels);
+        self.play(&mut queue, frames.len(), |l, r| match frames.next() {
+            Some([mono]) => *mono = convert((l + r) * 0.5 * gain),
+            Some([left, right, extra @ ..]) => {
+                *left = convert(l * gain);
+                *right = convert(r * gain);
+                extra.fill(silence);
             }
-        }
-        if played > 0 {
-            self.tap.commit_at(block_start, tap_pos, now);
-            self.played_frames.fetch_add(played, Ordering::Relaxed);
+            _ => {}
+        });
+        drop(queue);
+        for frame in frames {
+            frame.fill(silence);
         }
     }
+}
+
+fn signed(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+}
+
+fn unsigned(sample: f32) -> u16 {
+    ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * f32::from(u16::MAX)) as u16
 }
 
 /// Native audio output stream, or a silent fallback when no audio device exists.
@@ -154,25 +145,11 @@ impl AudioOut {
                 stream: Some(stream),
                 warning: None,
             },
-            Err(err) => {
-                let tap = Arc::new(SampleTap::new(FALLBACK_RATE));
-                let shared = Arc::new(Shared {
-                    queue: Mutex::new(Queue::new(PLAY_RING_FRAMES)),
-                    tap,
-                    paused: AtomicBool::new(true),
-                    muted: AtomicBool::new(false),
-                    volume_bits: AtomicU32::new(1.0_f32.to_bits()),
-                    speed_bits: AtomicU64::new(1.0_f64.to_bits()),
-                    clock_base_bits: AtomicU64::new(0.0_f64.to_bits()),
-                    played_frames: AtomicU64::new(0),
-                    sample_rate: FALLBACK_RATE,
-                });
-                Self {
-                    shared,
-                    stream: None,
-                    warning: Some(err),
-                }
-            }
+            Err(err) => Self {
+                shared: Arc::new(Shared::new(FALLBACK_RATE)),
+                stream: None,
+                warning: Some(err),
+            },
         }
     }
 
@@ -193,14 +170,12 @@ impl AudioOut {
     }
 
     pub(crate) fn queued_frames(&self) -> usize {
-        self.shared.queue.lock().map_or(0, |q| q.queued_frames())
+        self.shared.queue.lock().map_or(0, |q| q.frames.len())
     }
 
-    pub(crate) fn capacity_frames(&self) -> usize {
-        self.shared
-            .queue
-            .lock()
-            .map_or(PLAY_RING_FRAMES, |q| q.capacity_frames())
+    /// Keep a quarter second queued, leaving room for another decoded block.
+    pub(crate) fn target_frames(&self) -> usize {
+        (self.sample_rate() as usize / 4).min(PLAY_RING_FRAMES - 2048)
     }
 
     /// Pushes interleaved stereo `f32` samples and returns how many float values were taken.
@@ -219,30 +194,12 @@ impl AudioOut {
         let Ok(mut q) = self.shared.queue.lock() else {
             return;
         };
-        let now = Instant::now();
-        let block_start = self.shared.tap.write_cursor();
-        let mut tap_pos = block_start;
-        let mut played = 0u64;
-        for _ in 0..frames {
-            if let Some((l, r)) = q.pop_frame() {
-                self.shared.tap.store_at(tap_pos, l, r);
-                tap_pos += 1;
-                played += 1;
-            } else {
-                break;
-            }
-        }
-        if played > 0 {
-            self.shared.tap.commit_at(block_start, tap_pos, now);
-            self.shared
-                .played_frames
-                .fetch_add(played, Ordering::Relaxed);
-        }
+        self.shared.play(&mut q, frames, |_, _| {});
     }
 
     pub(crate) fn clear(&self) {
         if let Ok(mut q) = self.shared.queue.lock() {
-            q.clear();
+            q.frames.clear();
         }
     }
 
@@ -307,18 +264,7 @@ fn open_cpal() -> Result<(Arc<Shared>, Stream), String> {
         }
         SupportedBufferSize::Unknown => BufferSize::Fixed(TARGET_BUFFER_FRAMES),
     };
-    let tap = Arc::new(SampleTap::new(sample_rate));
-    let shared = Arc::new(Shared {
-        queue: Mutex::new(Queue::new(PLAY_RING_FRAMES)),
-        tap,
-        paused: AtomicBool::new(true),
-        muted: AtomicBool::new(false),
-        volume_bits: AtomicU32::new(1.0_f32.to_bits()),
-        speed_bits: AtomicU64::new(1.0_f64.to_bits()),
-        clock_base_bits: AtomicU64::new(0.0_f64.to_bits()),
-        played_frames: AtomicU64::new(0),
-        sample_rate,
-    });
+    let shared = Arc::new(Shared::new(sample_rate));
     let build = |buffer_size: BufferSize| -> Result<Stream, String> {
         let config = StreamConfig {
             channels,
@@ -327,49 +273,26 @@ fn open_cpal() -> Result<(Arc<Shared>, Stream), String> {
         };
         let err_fn = |err| eprintln!("E audio: {err}");
         let ch = usize::from(channels);
+        let s = shared.clone();
         match default.sample_format() {
-            SampleFormat::F32 => {
-                let s = shared.clone();
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [f32], _| s.fill_output(data, ch),
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::I16 => {
-                let s = shared.clone();
-                let mut scratch = Vec::new();
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [i16], _| {
-                        scratch.resize(data.len(), 0.0);
-                        s.fill_output(&mut scratch, ch);
-                        for (dst, &src) in data.iter_mut().zip(&scratch) {
-                            *dst = (src.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::U16 => {
-                let s = shared.clone();
-                let mut scratch = Vec::new();
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [u16], _| {
-                        scratch.resize(data.len(), 0.0);
-                        s.fill_output(&mut scratch, ch);
-                        for (dst, &src) in data.iter_mut().zip(&scratch) {
-                            *dst =
-                                ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * f32::from(u16::MAX)) as u16;
-                        }
-                    },
-                    err_fn,
-                    None,
-                )
-            }
+            SampleFormat::F32 => device.build_output_stream(
+                config,
+                move |data: &mut [f32], _| s.fill_output(data, ch, std::convert::identity),
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_output_stream(
+                config,
+                move |data: &mut [i16], _| s.fill_output(data, ch, signed),
+                err_fn,
+                None,
+            ),
+            SampleFormat::U16 => device.build_output_stream(
+                config,
+                move |data: &mut [u16], _| s.fill_output(data, ch, unsigned),
+                err_fn,
+                None,
+            ),
             other => return Err(format!("unsupported audio sample format {other:?}")),
         }
         .map_err(|err| format!("open audio stream: {err}"))

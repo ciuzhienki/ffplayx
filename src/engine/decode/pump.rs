@@ -3,12 +3,11 @@
 use std::time::Instant;
 
 use ffmpeg::format::Pixel;
-use ffmpeg::software::scaling::{Context as Scaler, Flags};
 use ffmpeg::{Packet, frame};
 use ffmpeg_next as ffmpeg;
 
 use super::Worker;
-use crate::engine::media::{OpenedMedia, VideoStream, before_target, skip_early_audio, tb_sec};
+use crate::engine::media::{OpenedMedia, VideoStream, skip_early_audio, tb_sec};
 use crate::engine::payload::{fit_size, pack_rgba_payload, pack_yuv420p_payload};
 use crate::engine::problems::{Failure, Warning};
 use crate::engine::sub_ahead;
@@ -36,25 +35,8 @@ impl Worker {
             }
         }
 
-        let target_frames = (self.audio.sample_rate() as usize / 4)
-            .min(self.audio.capacity_frames().saturating_sub(2048));
-        let max_pending_samples = (self.audio.sample_rate() as usize) * 4;
         let mut packets_read = 0;
-        while !media.eof && packets_read < 48 {
-            let need_audio = media.audio.is_some()
-                && media.pending_offset >= media.pending_audio.len()
-                && self.audio.queued_frames() < target_frames;
-            // Keep feeding video even when audio is ahead in interleaved containers, capped by `max_pending_samples` so memory stays bounded.
-            let need_video = media.video.is_some()
-                && media.video_queue.len() < 6
-                && media
-                    .pending_audio
-                    .len()
-                    .saturating_sub(media.pending_offset)
-                    < max_pending_samples;
-            if (!need_audio && !need_video) || media.video_queue.len() >= 16 {
-                break;
-            }
+        while packets_read < 48 && self.needs_packet(&media) {
             let mut packet = Packet::empty();
             match packet.read(&mut media.input) {
                 Ok(()) => {
@@ -80,8 +62,6 @@ impl Worker {
         let clock = self.current_clock_for(&media);
         self.present_video(&mut media, clock);
 
-        let active_cues = self.update_cues(&mut media, clock);
-
         let audio_queued = self.audio.queued_frames();
         let video_queued = media.video_queue.len();
         let audio_done = media.audio.is_none()
@@ -89,25 +69,31 @@ impl Worker {
         let video_done = video_queued == 0;
         let ended = media.eof && audio_done && video_done;
 
-        if let Ok(mut snap) = self.snapshot.lock()
-            && snap.track_seq == media.seq
         {
-            snap.position = if media.duration.is_finite() {
-                clock.clamp(0.0, media.duration)
-            } else {
-                clock.max(0.0)
-            };
-            snap.audio_queued_frames = audio_queued;
-            snap.video_queue_len = video_queued;
-            snap.active_cues = active_cues;
-            snap.frames_dropped = media.frames_dropped;
-            snap.av_diff = media.av_diff;
-            if ended {
-                snap.ended = true;
-                snap.paused = true;
-                self.paused = true;
-                self.pause_output(true);
+            let active_cues = self.update_cues(&mut media.cues, clock);
+            if let Ok(mut snap) = self.snapshot.lock()
+                && snap.track_seq == media.seq
+            {
+                snap.position = if media.duration.is_finite() {
+                    clock.clamp(0.0, media.duration)
+                } else {
+                    clock.max(0.0)
+                };
+                snap.audio_queued_frames = audio_queued;
+                snap.video_queue_len = video_queued;
+                snap.show_cues(active_cues);
+                snap.frames_dropped = media.frames_dropped;
+                snap.av_diff = media.av_diff;
+                if ended {
+                    snap.ended = true;
+                    snap.paused = true;
+                }
             }
+        }
+        // Reporting a device error also locks the snapshot.
+        if ended {
+            self.paused = true;
+            self.pause_output(true);
         }
 
         self.media = Some(media);
@@ -203,30 +189,7 @@ impl Worker {
             && index == v.index
             && v.decoder.send_packet(packet).is_ok()
         {
-            loop {
-                let mut decoded = frame::Video::empty();
-                if v.decoder.receive_frame(&mut decoded).is_err() {
-                    break;
-                }
-                let pts = decoded
-                    .timestamp()
-                    .map(|t| t as f64 * tb_sec(v.time_base))
-                    .unwrap_or(v.last_pts + v.frame_step);
-                v.last_pts = pts;
-                if media
-                    .seek_target
-                    .is_some_and(|target| before_target(pts, target, v.frame_step))
-                {
-                    continue;
-                }
-                // Without sound, the clock starts with the first picture that shows, so decoding up to the target of an exact seek does not make it late.
-                if media.audio.is_none() && !media.clock_anchored {
-                    media.video_clock_base = media.seek_target.unwrap_or(pts).max(0.0);
-                    media.video_clock_since = Instant::now();
-                    media.clock_anchored = true;
-                }
-                media.video_queue.push_back((pts, decoded));
-            }
+            media.receive_video();
             return;
         }
 
@@ -245,14 +208,14 @@ impl Worker {
         }
     }
 
-    pub(super) fn update_cues(
-        &mut self,
-        media: &mut OpenedMedia,
+    pub(super) fn update_cues<'a>(
+        &self,
+        cues: &'a mut Vec<subtitles::EmbeddedCue>,
         clock: f64,
-    ) -> Vec<(usize, String)> {
+    ) -> impl Iterator<Item = (usize, &'a str)> + use<'a> {
         sub_ahead::active_cues(
             self.subtitle_ahead.as_ref(),
-            &mut media.cues,
+            cues,
             clock,
             self.subtitle_delay,
         )
@@ -301,54 +264,18 @@ pub(super) fn publish_video_frame(visuals: &VisualHost, v: &mut VideoStream, src
         Pixel::RGBA
     };
 
-    let seq = visuals.next_video_seq();
-    if dst_fmt == Pixel::YUV420P
-        && src.format() == Pixel::YUV420P
-        && src.width() == dst_w
-        && src.height() == dst_h
-    {
-        // Fast path: decoded YUV420P already matches display bounds; skip CPU `swscale`.
-        let payload = pack_yuv420p_payload(seq, src, dst_w, dst_h);
-        visuals.publish_video_payload(seq, payload);
+    let picture = if (src.format(), src.width(), src.height()) == (dst_fmt, dst_w, dst_h) {
+        src
+    } else if let Some(frame) = v.scaler.convert(src, (dst_fmt, dst_w, dst_h)) {
+        frame
+    } else {
         return;
-    }
-
-    let key = (
-        src.format(),
-        src.width(),
-        src.height(),
-        dst_fmt,
-        dst_w,
-        dst_h,
-    );
-    let need_scaler = v
-        .scaler
-        .as_ref()
-        .is_none_or(|s| (s.0, s.1, s.2, s.3, s.4, s.5) != key);
-    if need_scaler {
-        if let Ok(scaler) = Scaler::get(
-            src.format(),
-            src.width(),
-            src.height(),
-            dst_fmt,
-            dst_w,
-            dst_h,
-            Flags::FAST_BILINEAR,
-        ) {
-            v.scaler = Some((key.0, key.1, key.2, key.3, key.4, key.5, scaler));
-        } else {
-            return;
-        }
-    }
-    if let Some((_, _, _, _, _, _, scaler)) = &mut v.scaler {
-        let mut converted = frame::Video::empty();
-        if scaler.run(src, &mut converted).is_ok() {
-            let payload = if dst_fmt == Pixel::YUV420P {
-                pack_yuv420p_payload(seq, &converted, dst_w, dst_h)
-            } else {
-                pack_rgba_payload(seq, &converted, dst_w, dst_h)
-            };
-            visuals.publish_video_payload(seq, payload);
-        }
-    }
+    };
+    let seq = visuals.next_video_seq();
+    let payload = if dst_fmt == Pixel::YUV420P {
+        pack_yuv420p_payload(seq, picture, dst_w, dst_h)
+    } else {
+        pack_rgba_payload(seq, picture, dst_w, dst_h)
+    };
+    visuals.publish_video_payload(seq, payload);
 }

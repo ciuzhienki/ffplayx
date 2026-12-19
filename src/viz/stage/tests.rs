@@ -237,3 +237,88 @@ fn a_layer_that_restarts_on_a_new_size_holds_the_beat_back() {
         "a whole period is waited"
     );
 }
+
+#[test]
+fn catch_up_takes_each_layers_newest_samples_from_a_larger_window() {
+    struct WindowEdges(u32);
+    impl Visualizer for WindowEdges {
+        fn window_len(&self, width: u32, _: u32, _: f32) -> usize {
+            width as usize
+        }
+
+        fn draw(&mut self, samples: Samples<'_>, _: f64, frame: &mut Frame) {
+            assert_eq!(samples.left.len(), frame.width() as usize);
+            frame.set(
+                self.0,
+                0,
+                [
+                    samples.left[0] as u8,
+                    samples.right.last().copied().unwrap() as u8,
+                    0,
+                ],
+            );
+            self.0 += 1;
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    let mut stage = Stage::default();
+    for width in [3, 5] {
+        let mut layer = Layer::new(&width.to_string(), 0, Box::new(WindowEdges(0)), ());
+        layer.fit(width, 1);
+        stage.set_layer(layer);
+    }
+    stage.step(0.06, 100.0, |len, left, right| {
+        assert_eq!(len, 9);
+        left.extend((0..16).map(|i| i as f32));
+        right.extend((16..32).map(|i| i as f32));
+    });
+    for layer in stage.layers {
+        let width = layer.frame.width() as u8;
+        for x in 0..3 {
+            let end = 12 + x as u8 * 2;
+            assert_eq!(layer.frame.get(x, 0), [end - width, end + 15, 0]);
+        }
+    }
+}
+
+#[test]
+fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
+    use crate::viz::{Persistence, Rdft, Vectorscope};
+
+    fn setup() -> Stage<()> {
+        let mut stage = Stage::default();
+        stage.set_layer(Layer::new("columns", 0, Box::new(Rdft::new()), ()));
+        stage.set_layer(Layer::new("glow", 1, Box::new(Persistence::new()), ()));
+        stage.set_layer(Layer::new("trace", 2, Box::new(Vectorscope::new()), ()));
+        stage.fit(|layer| layer.fit(129, 73));
+        stage
+    }
+    let advance = |stage: &mut Stage<()>, end: usize, steps: u32| {
+        stage.step(0.02 * f64::from(steps), 48000.0, |len, l, r| {
+            l.clear();
+            r.clear();
+            for i in end - len..end {
+                l.push((i as f32 * 0.07).sin() * 0.3);
+                r.push((i as f32 * 0.11).sin() * 0.35);
+            }
+        });
+    };
+    let (mut batch, mut single) = (setup(), setup());
+    for start in [24000, 27840] {
+        advance(&mut batch, start + 4 * 960, 4);
+        for i in 1..=4 {
+            advance(&mut single, start + i * 960, 1);
+        }
+        for (a, b) in batch.layers.iter_mut().zip(&mut single.layers) {
+            assert!(a.frame.pixels() == b.frame.pixels(), "{}", a.key);
+            let update = a.update(Blend::Opaque);
+            assert_eq!(update.rects.len(), 1, "{}", a.key);
+            if a.key == "columns" {
+                assert_eq!(update.rects[0].width, 4);
+            }
+            b.update(Blend::Opaque);
+        }
+    }
+}

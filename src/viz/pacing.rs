@@ -12,7 +12,7 @@ const MIN_SLEEP_MS: u32 = 4;
 const MAX_SLEEP_MS: u32 = 50;
 
 /// The most columns one draw catches up on, as in [`Rdft`] and [`Bars`](super::Bars).
-const MAX_COLUMNS_PER_DRAW: u32 = 4;
+pub(super) const MAX_COLUMNS_PER_DRAW: u32 = 4;
 
 /// Returns how many milliseconds to wait before requesting an animation frame for content due in `remaining_secs`, or `0` to request it now.
 pub fn wait_ms_until(remaining_secs: f64) -> u32 {
@@ -65,6 +65,21 @@ impl Default for Cadence {
 }
 
 impl Cadence {
+    /// Sets a visualizer's period to the one chosen by the stage, starting a fresh column.
+    pub(super) fn set_period(&mut self, period: f64) {
+        if period > 0.0 {
+            *self = Self {
+                period,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Returns the time covered by the columns due, for visuals that redraw in place.
+    pub(super) fn step(&mut self, elapsed: f64) -> Option<f64> {
+        self.advance(elapsed).map(|n| f64::from(n) * self.period)
+    }
+
     /// Locks columns to frames of `frame` seconds, or back to 20 ms for `None`, or for a frame outside 2 to 100 ms; returns whether the period of a column changed, which the visualizers must then take.
     pub fn lock(&mut self, frame: Option<f64>) -> bool {
         let frame = frame.filter(|f| (0.002..=0.1).contains(f));
@@ -179,14 +194,18 @@ impl FrameClock {
         }
         // The middle of the gaps of one frame, as the shortest may be a millisecond short.
         let shortest = self.gaps.iter().copied().fold(f64::INFINITY, f64::min);
-        let mut single: Vec<f64> = self
-            .gaps
-            .iter()
-            .copied()
-            .filter(|&gap| gap <= shortest * 1.5)
-            .collect();
-        single.sort_by(f64::total_cmp);
-        let unit = single.get(single.len() / 2).copied().unwrap_or(shortest);
+        let mut single = [0.0; CLOCK_GAPS];
+        let mut count = 0;
+        for (slot, &gap) in single
+            .iter_mut()
+            .zip(self.gaps.iter().filter(|&&gap| gap <= shortest * 1.5))
+        {
+            *slot = gap;
+            count += 1;
+        }
+        let single = single.get_mut(..count)?;
+        single.sort_unstable_by(f64::total_cmp);
+        let unit = *single.get(count / 2)?;
         let (mut time, mut frames, mut whole) = (0.0, 0.0, 0usize);
         for &gap in &self.gaps {
             let n = (gap / unit).round();

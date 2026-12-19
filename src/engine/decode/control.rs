@@ -320,11 +320,13 @@ impl Worker {
         };
         let clock = self.current_clock_for(&media);
         sub_ahead::follow_delay(&mut self.subtitle_ahead, &media, clock, delay);
-        let active = self.update_cues(&mut media, clock);
-        if let Ok(mut snap) = self.snapshot.lock()
-            && snap.track_seq == media.seq
         {
-            snap.active_cues = active;
+            let active = self.update_cues(&mut media.cues, clock);
+            if let Ok(mut snap) = self.snapshot.lock()
+                && snap.track_seq == media.seq
+            {
+                snap.show_cues(active);
+            }
         }
         self.media = Some(media);
     }

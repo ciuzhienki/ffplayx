@@ -1,9 +1,8 @@
 //! The persistence spectrum: where the spectrum has been lately, glowing like the phosphor of an analog screen.
 
-use super::low_band::{LowBand, LowMap};
-use super::phosphor::{self, MAX_PERIODS_PER_DRAW, Phosphor};
-use super::spectrum::{Analyzer, Bands, Scale};
-use super::{Frame, Samples, Visualizer};
+use super::low_band::LogSpectrum;
+use super::phosphor::{self, Phosphor};
+use super::{Cadence, Frame, Samples, Visualizer};
 
 /// The decibels from the top of the picture to its bottom; FFplay shows 96 dB, from level 255 down to level 1.
 const RANGE_DB: f32 = 96.0;
@@ -20,33 +19,25 @@ const DEPOSIT: f32 = 3.0;
 ///
 /// Frequencies spread on a log scale from 20 Hz, and levels on a 96 dB decibel scale with 18 dB of headroom above FFplay's white. Mid and high frequencies use the analysis of [`Rdft`](crate::viz::Rdft) (with its reference height and rate), while bass frequencies below 500 Hz blend smoothly into a longer decimated, zero-padded Welch window so the logarithmic low end stays sharp and free of long polygonal segments.
 pub struct Persistence {
-    period: f64,
-    pending: f64,
-    analyzer: Analyzer,
-    low: LowBand,
-    bands: Bands,
-    low_map: LowMap,
+    cadence: Cadence,
+    spectrum: LogSpectrum,
     screen: Phosphor,
 }
 
 impl Persistence {
-    pub const DEFAULT_PERIOD: f64 = 0.02;
+    pub const DEFAULT_PERIOD: f64 = super::Rdft::DEFAULT_PERIOD;
 
     pub fn new() -> Self {
         Self {
-            period: Self::DEFAULT_PERIOD,
-            pending: 0.0,
-            analyzer: Analyzer::new(),
-            low: LowBand::new(),
-            bands: Bands::default(),
-            low_map: LowMap::default(),
+            cadence: Cadence::default(),
+            spectrum: LogSpectrum::new(),
             screen: Phosphor::default(),
         }
     }
 
     /// Analyzes as FFplay would for a window `height` pixels tall; see [`Rdft`](crate::viz::Rdft).
     pub fn with_reference_height(mut self, height: Option<u32>) -> Self {
-        self.analyzer.set_reference_height(height);
+        self.spectrum.high.set_reference_height(height);
         self
     }
 
@@ -83,6 +74,24 @@ impl Persistence {
             screen.deposit(ch, x, height - 1 - hi, height - 1 - lo, each);
         }
     }
+
+    fn accumulate(&mut self, samples: Samples<'_>, elapsed: f64, frame: &Frame) -> bool {
+        let (width, height) = (frame.width(), frame.height());
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let Some(step) = self.cadence.step(elapsed) else {
+            return false;
+        };
+
+        self.screen.fit(width, height);
+        self.screen.fade(step);
+        let levels = self.spectrum.analyze(samples, height, width);
+        for (ch, level_at) in levels.into_iter().enumerate() {
+            Self::trace(&mut self.screen, ch, (width, height), level_at);
+        }
+        true
+    }
 }
 
 impl Default for Persistence {
@@ -93,9 +102,7 @@ impl Default for Persistence {
 
 impl Visualizer for Persistence {
     fn window_len(&self, _width: u32, height: u32, sample_rate: f32) -> usize {
-        self.analyzer
-            .window_len(height, sample_rate)
-            .max(LowBand::window_len(sample_rate))
+        self.spectrum.window_len(height, sample_rate)
     }
 
     fn frame_size(&self, width: u32, height: u32) -> (u32, u32) {
@@ -103,59 +110,29 @@ impl Visualizer for Persistence {
     }
 
     fn draw(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame) {
-        let (width, height) = (frame.width(), frame.height());
-        if width == 0 || height == 0 {
-            return;
+        if self.accumulate(samples, elapsed, frame) {
+            self.screen.paint(frame);
         }
-        self.pending += elapsed.max(0.0);
-        let due = ((self.pending + 1e-9) / self.period).floor();
-        if due < 1.0 {
-            return;
-        }
-        self.pending = if due > MAX_PERIODS_PER_DRAW {
-            0.0
-        } else {
-            (self.pending - due * self.period).max(0.0)
-        };
-        let step = due.min(MAX_PERIODS_PER_DRAW) * self.period;
+    }
 
-        self.screen.fit(width, height);
-        self.screen.fade(step);
-        let bins = self.analyzer.bins(height);
-        let bin_hz = self.analyzer.bin_hz(height, samples.sample_rate);
-        self.bands.update(Scale::Log, width, bins, bin_hz);
-        let hi_levels = self.analyzer.analyze_fine(samples, height);
-        let low_levels = self.low.analyze(samples, bins);
-        let low_bin_hz = LowBand::bin_hz(samples.sample_rate);
-        let low_bins = low_levels.first().map_or(0, Vec::len);
-        self.low_map
-            .update(width, bins, bin_hz, low_bin_hz, low_bins);
-        for (ch, (hi, low)) in hi_levels.iter().zip(low_levels).enumerate() {
-            Self::trace(&mut self.screen, ch, (width, height), |x| {
-                let hi_level = self.bands.value(x, hi);
-                self.low_map.blend(x, low, hi_level)
-            });
-        }
-        self.screen.paint(frame);
+    fn draw_intermediate(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame) {
+        self.accumulate(samples, elapsed, frame);
     }
 
     fn set_reference_height(&mut self, height: Option<u32>) {
-        self.analyzer.set_reference_height(height);
+        self.spectrum.high.set_reference_height(height);
     }
 
     fn set_reference_rate(&mut self, rate: Option<f32>) {
-        self.analyzer.set_reference_rate(rate);
+        self.spectrum.high.set_reference_rate(rate);
     }
 
     fn set_period(&mut self, period: f64) {
-        if period > 0.0 {
-            self.period = period;
-            self.pending = 0.0;
-        }
+        self.cadence.set_period(period);
     }
 
     fn reset(&mut self) {
-        self.pending = 0.0;
+        self.cadence.reset();
         self.screen.clear();
     }
 }

@@ -112,6 +112,25 @@ impl Worker {
         self.media.is_none() || self.paused
     }
 
+    /// The worker only needs a short wait if the next step can read a packet.
+    fn needs_packet(&self, media: &OpenedMedia) -> bool {
+        if media.eof || media.video_queue.len() >= 16 {
+            return false;
+        }
+        let pending = media
+            .pending_audio
+            .len()
+            .saturating_sub(media.pending_offset);
+        let need_audio = media.audio.is_some()
+            && pending == 0
+            && self.audio.queued_frames() < self.audio.target_frames();
+        // Interleaved video may need more packets while audio is ahead. Limit the backlog to two seconds of stereo samples.
+        let need_video = media.video.is_some()
+            && media.video_queue.len() < 6
+            && pending < self.audio.sample_rate() as usize * 4;
+        need_audio || need_video
+    }
+
     fn next_wait(&self) -> Duration {
         let Some(media) = &self.media else {
             return Duration::from_millis(16);
@@ -119,14 +138,7 @@ impl Worker {
         if self.paused {
             return Duration::from_millis(16);
         }
-        let target_frames = (self.audio.sample_rate() as usize / 4)
-            .min(self.audio.capacity_frames().saturating_sub(2048));
-        let need_audio = media.audio.is_some()
-            && !media.eof
-            && media.pending_offset >= media.pending_audio.len()
-            && self.audio.queued_frames() < target_frames;
-        let need_video = media.video.is_some() && !media.eof && media.video_queue.len() < 6;
-        if need_audio || need_video {
+        if self.needs_packet(media) {
             return Duration::from_millis(1);
         }
         if let Some(&(next_pts, _)) = media.video_queue.front() {

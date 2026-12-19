@@ -1,8 +1,5 @@
 use super::spectrum::{Analyzer, Bands, Scale, color};
-use super::{Frame, Rect, Samples, Visualizer};
-
-/// Limits how many columns one call may add, so a long stall (for example a hidden tab) does not paint a wall of identical columns.
-const MAX_COLUMNS_PER_DRAW: u32 = 4;
+use super::{Cadence, Frame, Rect, Samples, Visualizer};
 
 /// A spectrogram that matches `ffplay -showmode rdft`.
 ///
@@ -10,8 +7,7 @@ const MAX_COLUMNS_PER_DRAW: u32 = 4;
 ///
 /// A reference height draws what FFplay shows in a window of that height (for example full screen) scaled to the frame, and a reference rate draws audio as FFplay would at that rate; see [`Rdft::with_reference_height`] and [`Rdft::with_reference_rate`].
 pub struct Rdft {
-    period: f64,
-    pending: f64,
+    cadence: Cadence,
     xpos: u32,
     analyzer: Analyzer,
     bands: Bands,
@@ -27,9 +23,10 @@ impl Rdft {
 
     pub fn with_period(period: f64) -> Self {
         assert!(period > 0.0, "rdft period must be positive, got {period}");
+        let mut cadence = Cadence::default();
+        cadence.set_period(period);
         Self {
-            period,
-            pending: 0.0,
+            cadence,
             xpos: 0,
             analyzer: Analyzer::new(),
             bands: Bands::default(),
@@ -77,18 +74,8 @@ impl Visualizer for Rdft {
             return;
         }
 
-        self.pending += elapsed.max(0.0);
-        // The epsilon keeps sums such as 0.01 + 0.03 from landing just below a period.
-        let due = ((self.pending + 1e-9) / self.period).floor();
-        if due < 1.0 {
+        let Some(columns) = self.cadence.advance(elapsed) else {
             return;
-        }
-        let columns = if due > f64::from(MAX_COLUMNS_PER_DRAW) {
-            self.pending = 0.0;
-            MAX_COLUMNS_PER_DRAW
-        } else {
-            self.pending = (self.pending - due * self.period).max(0.0);
-            due as u32
         };
 
         let bins = self.analyzer.bins(height);
@@ -123,14 +110,11 @@ impl Visualizer for Rdft {
     }
 
     fn set_period(&mut self, period: f64) {
-        if period > 0.0 {
-            self.period = period;
-            self.pending = 0.0;
-        }
+        self.cadence.set_period(period);
     }
 
     fn reset(&mut self) {
-        self.pending = 0.0;
+        self.cadence.reset();
         self.xpos = 0;
     }
 }
@@ -311,6 +295,9 @@ mod tests {
         let mut wide = Frame::new(100, 4);
         wide.take_dirty();
         rdft.draw(samples, 10.0, &mut wide);
-        assert_eq!(wide.take_dirty().len(), MAX_COLUMNS_PER_DRAW as usize);
+        assert_eq!(
+            wide.take_dirty().len(),
+            crate::viz::pacing::MAX_COLUMNS_PER_DRAW as usize
+        );
     }
 }

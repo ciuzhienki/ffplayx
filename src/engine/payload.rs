@@ -77,27 +77,37 @@ fn copy_plane(dst: &mut Vec<u8>, data: &[u8], stride: usize, row_bytes: usize, r
     }
 }
 
-pub(crate) fn pack_bars_layer(
+fn layer_header(
     payload: &mut Vec<u8>,
     order: u8,
-    width: u32,
-    height: u32,
+    mode: u8,
+    (width, height): (u32, u32),
     clear: bool,
-    overlay: bool,
-    bars: &[BarSlice],
+    count: u16,
 ) {
-    let mode = if overlay {
-        LAYER_MODE_BARS_OVERLAY
-    } else {
-        LAYER_MODE_BARS_OPAQUE
-    };
-    let count = u16::try_from(bars.len()).unwrap_or(u16::MAX);
     payload.push(order);
     payload.push(mode);
     payload.extend_from_slice(&width.to_le_bytes());
     payload.extend_from_slice(&height.to_le_bytes());
     payload.push(u8::from(clear));
     payload.extend_from_slice(&count.to_le_bytes());
+}
+
+pub(crate) fn pack_bars_layer(
+    payload: &mut Vec<u8>,
+    order: u8,
+    size: (u32, u32),
+    clear: bool,
+    blend: Blend,
+    bars: &[BarSlice],
+) {
+    let mode = match blend {
+        Blend::Overlay => LAYER_MODE_BARS_OVERLAY,
+        Blend::Opaque => LAYER_MODE_BARS_OPAQUE,
+    };
+    let count = u16::try_from(bars.len()).unwrap_or(u16::MAX);
+    payload.reserve(13 + 13 * usize::from(count));
+    layer_header(payload, order, mode, size, clear, count);
     for bar in bars.iter().take(usize::from(count)) {
         payload.extend_from_slice(&bar.x.to_le_bytes());
         payload.extend_from_slice(&bar.width.to_le_bytes());
@@ -108,32 +118,35 @@ pub(crate) fn pack_bars_layer(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_rects_layer(
     payload: &mut Vec<u8>,
     order: u8,
-    width: u32,
-    height: u32,
     clear: bool,
     blend: Blend,
     frame: &Frame,
     dirty: &[Rect],
-    scratch: &mut Vec<u8>,
 ) {
-    payload.push(order);
-    payload.push(LAYER_MODE_RECTS);
-    payload.extend_from_slice(&width.to_le_bytes());
-    payload.extend_from_slice(&height.to_le_bytes());
-    payload.push(u8::from(clear));
     let count = u16::try_from(dirty.len()).unwrap_or(u16::MAX);
-    payload.extend_from_slice(&count.to_le_bytes());
-    for &rect in dirty.iter().take(usize::from(count)) {
-        blend.copy_rect(frame, rect, scratch);
+    let rects = dirty.iter().take(usize::from(count));
+    let bytes = rects
+        .clone()
+        .map(|r| 16 + 4 * r.width as usize * r.height as usize)
+        .sum::<usize>();
+    payload.reserve(13 + bytes);
+    layer_header(
+        payload,
+        order,
+        LAYER_MODE_RECTS,
+        (frame.width(), frame.height()),
+        clear,
+        count,
+    );
+    for &rect in rects {
         payload.extend_from_slice(&rect.x.to_le_bytes());
         payload.extend_from_slice(&rect.y.to_le_bytes());
         payload.extend_from_slice(&rect.width.to_le_bytes());
         payload.extend_from_slice(&rect.height.to_le_bytes());
-        payload.extend_from_slice(scratch);
+        blend.append_rect(frame, rect, payload);
     }
 }
 
@@ -220,7 +233,7 @@ mod tests {
             cap_rgb: [6, 7, 8],
         };
         let mut out = Vec::new();
-        pack_bars_layer(&mut out, 9, 320, 200, true, true, &[bar, bar]);
+        pack_bars_layer(&mut out, 9, (320, 200), true, Blend::Overlay, &[bar, bar]);
         assert_eq!(&out[..2], [9, LAYER_MODE_BARS_OVERLAY]);
         assert_eq!((u32_at(&out, 2), u32_at(&out, 6)), (320, 200));
         assert_eq!(&out[10..13], [1, 2, 0]);
@@ -228,7 +241,7 @@ mod tests {
         assert_eq!(&out[13..26], [1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 7, 8]);
 
         out.clear();
-        pack_bars_layer(&mut out, 0, 1, 1, false, false, &[]);
+        pack_bars_layer(&mut out, 0, (1, 1), false, Blend::Opaque, &[]);
         assert_eq!(&out[..2], [0, LAYER_MODE_BARS_OPAQUE]);
         assert_eq!(&out[10..], [0, 0, 0]);
     }
@@ -243,35 +256,15 @@ mod tests {
             width: 2,
             height: 1,
         };
-        let (mut out, mut scratch) = (Vec::new(), Vec::new());
-        pack_rects_layer(
-            &mut out,
-            3,
-            4,
-            2,
-            false,
-            Blend::Opaque,
-            &frame,
-            &[rect],
-            &mut scratch,
-        );
+        let mut out = Vec::new();
+        pack_rects_layer(&mut out, 3, false, Blend::Opaque, &frame, &[rect]);
         assert_eq!(&out[..2], [3, LAYER_MODE_RECTS]);
         assert_eq!(&out[10..13], [0, 1, 0]);
         assert_eq!((u32_at(&out, 13), u32_at(&out, 21)), (1, 2));
         assert_eq!(&out[29..], [0, 100, 200, 255, 0, 0, 0, 255]);
 
         out.clear();
-        pack_rects_layer(
-            &mut out,
-            3,
-            4,
-            2,
-            true,
-            Blend::Overlay,
-            &frame,
-            &[rect],
-            &mut scratch,
-        );
+        pack_rects_layer(&mut out, 3, true, Blend::Overlay, &frame, &[rect]);
         assert_eq!(out[10], 1);
         assert_eq!(&out[29..], [0, 128, 255, 200, 0, 0, 0, 0]);
     }

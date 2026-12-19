@@ -123,30 +123,29 @@ impl SampleTap {
         left: &mut Vec<f32>,
         right: &mut Vec<f32>,
     ) {
-        left.clear();
-        right.clear();
-        let end = end.min(self.write_pos.load(Ordering::Acquire));
-        let base = self.cleared_at.load(Ordering::Acquire);
-        let avail = end.saturating_sub(base).min(TAP_FRAMES as u64) as usize;
-        let take = len.min(avail);
-        if take == 0 {
-            left.resize(len, 0.0);
-            right.resize(len, 0.0);
-            return;
-        }
-        if take < len {
-            left.resize(len - take, 0.0);
-            right.resize(len - take, 0.0);
-        }
-        let start = end - take as u64;
-        for i in 0..take {
-            let slot = ((start + i as u64) as usize) & (TAP_FRAMES - 1);
-            let load = |side: &[AtomicU32]| {
-                side.get(slot)
-                    .map_or(0.0, |s| f32::from_bits(s.load(Ordering::Relaxed)))
-            };
-            left.push(load(&self.left));
-            right.push(load(&self.right));
+        let written = self.write_pos.load(Ordering::Acquire);
+        let end = end.min(written);
+        // A window ending before the write cursor may have lost its oldest samples to the next lap.
+        let oldest = written
+            .saturating_sub(TAP_FRAMES as u64)
+            .max(self.cleared_at.load(Ordering::Acquire));
+        let take = len.min(end.saturating_sub(oldest) as usize);
+        let start = (end - take as u64) as usize & (TAP_FRAMES - 1);
+        let first = take.min(TAP_FRAMES - start);
+        for (out, ring) in [(left, &self.left), (right, &self.right)] {
+            out.clear();
+            out.resize(len - take, 0.0);
+            out.reserve(take);
+            // Read up to the end of the ring and then from its start, in two contiguous runs.
+            for range in [start..start + first, 0..take - first] {
+                if let Some(samples) = ring.get(range) {
+                    out.extend(
+                        samples
+                            .iter()
+                            .map(|s| f32::from_bits(s.load(Ordering::Relaxed))),
+                    );
+                }
+            }
         }
     }
 }

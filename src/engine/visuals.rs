@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::viz::{Blend, LayerStats, Rdft, Stage, Visualizer, wait_ms_until};
+use crate::viz::{Blend, Layer, LayerStats, Rdft, Stage, Visualizer, wait_ms_until};
 
 use super::audio::SampleTap;
 
@@ -19,12 +19,9 @@ struct VideoPicture {
     payload: Vec<u8>,
 }
 
-/// What the desktop keeps with each layer: the bytes of a rectangle, which it packs as it copies them.
-type Layer = crate::viz::Layer<Vec<u8>>;
-
 #[derive(Default)]
 struct LayersState {
-    stage: Stage<Vec<u8>>,
+    stage: Stage<()>,
     last_tick: Option<Tick>,
     /// Where the window of the last draw ended in the tap, which the next does not go back from.
     audio_end: u64,
@@ -168,7 +165,7 @@ impl VisualHost {
         };
         state
             .stage
-            .set_layer(Layer::new(key, order, visualizer, Vec::new()));
+            .set_layer(Layer::new(key, order, visualizer, ()));
     }
 
     pub(crate) fn remove_layer(&self, key: &str) {
@@ -278,24 +275,24 @@ impl VisualHost {
 
         let mut payload = Vec::new();
         let mut layer_count = 0u8;
-        payload.push(FRAME_KIND_VISUALS);
-        payload.push(0); // Placeholder for `layer_count`.
         for (i, layer) in stage.layers.iter_mut().enumerate() {
             let blend = if i > 0 { Blend::Overlay } else { Blend::Opaque };
             let update = layer.update(blend);
             if update.is_empty() {
                 continue;
             }
+            if layer_count == 0 {
+                payload.extend_from_slice(&[FRAME_KIND_VISUALS, 0]);
+            }
             layer_count += 1;
-            let (order, (layer_width, layer_height)) = (layer.order as u8, layer.size());
+            let order = layer.order as u8;
             if layer.draws_bars() {
                 pack_bars_layer(
                     &mut payload,
                     order,
-                    layer_width,
-                    layer_height,
+                    layer.size(),
                     update.clear,
-                    blend == Blend::Overlay,
+                    blend,
                     &layer.bars,
                 );
                 continue;
@@ -303,13 +300,10 @@ impl VisualHost {
             pack_rects_layer(
                 &mut payload,
                 order,
-                layer_width,
-                layer_height,
                 update.clear,
                 blend,
                 &layer.frame,
                 &update.rects,
-                &mut layer.target,
             );
         }
         if layer_count == 0 {

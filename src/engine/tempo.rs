@@ -127,9 +127,8 @@ impl AudioFilter {
                     let bytes = filtered.data(0);
                     let floats = frames * 2;
                     let byte_len = (floats * 4).min(bytes.len());
-                    for &chunk in bytes.get(..byte_len).unwrap_or_default().as_chunks::<4>().0 {
-                        out.push(f32::from_le_bytes(chunk));
-                    }
+                    let samples = bytes.get(..byte_len).unwrap_or_default().as_chunks::<4>().0;
+                    out.extend(samples.iter().copied().map(f32::from_ne_bytes));
                 }
                 Err(ffmpeg::Error::Eof) => break,
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::error::EAGAIN => break,

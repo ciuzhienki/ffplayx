@@ -21,6 +21,8 @@ pub(super) struct SubtitleAhead {
 struct Wanted {
     /// Read packets up to this time, in seconds.
     until: f64,
+    /// Time of the packet the sleeping reader has already reached. At EOF only a seek can wake it.
+    wake_at: Option<f64>,
     seek: Option<f64>,
     found: Vec<EmbeddedCue>,
     stop: bool,
@@ -34,6 +36,7 @@ impl SubtitleAhead {
         let shared = Arc::new((
             Mutex::new(Wanted {
                 until: from,
+                wake_at: None,
                 seek: Some(from),
                 found: Vec::new(),
                 stop: false,
@@ -69,13 +72,16 @@ impl SubtitleAhead {
         let (lock, wake) = &*self.shared;
         if let Ok(mut wanted) = lock.lock() {
             wanted.until = until;
+            if wanted.wake_at.is_some_and(|at| until >= at) {
+                wanted.wake_at = None;
+                wake.notify_one();
+            }
             for cue in wanted.found.drain(..) {
                 if !cues.iter().any(|c| same_cue(c, &cue)) {
                     cues.push(cue);
                 }
             }
         }
-        wake.notify_one();
     }
 }
 
@@ -137,6 +143,7 @@ impl Reader {
                     && wanted.seek.is_none()
                     && (self.eof || self.read_to > wanted.until)
                 {
+                    wanted.wake_at = (!self.eof).then_some(self.read_to);
                     wanted = match wake.wait(wanted) {
                         Ok(wanted) => wanted,
                         Err(_) => return,
@@ -145,6 +152,7 @@ impl Reader {
                 if wanted.stop {
                     return;
                 }
+                wanted.wake_at = None;
                 wanted.seek.take()
             };
             if let Some(to) = seek {
@@ -215,12 +223,12 @@ pub(super) fn follow_delay(
 }
 
 /// Reads subtitles ahead as `delay` needs, forgets cues long past, and returns the text of each stream that shows at `clock`, `delay` seconds after its time.
-pub(super) fn active_cues(
+pub(super) fn active_cues<'a>(
     ahead: Option<&SubtitleAhead>,
-    cues: &mut Vec<EmbeddedCue>,
+    cues: &'a mut Vec<EmbeddedCue>,
     clock: f64,
     delay: f64,
-) -> Vec<(usize, String)> {
+) -> impl Iterator<Item = (usize, &'a str)> + use<'a> {
     let shown = clock - delay;
     if let Some(ahead) = ahead {
         ahead.take(shown + 1.0, cues);
@@ -228,9 +236,8 @@ pub(super) fn active_cues(
     let oldest = shown.min(clock) - CUE_KEPT;
     cues.retain(|c| c.end >= oldest);
     cues.iter()
-        .filter(|c| c.start <= shown && shown <= c.end)
-        .map(|c| (c.stream_index, c.text.clone()))
-        .collect()
+        .filter(move |c| c.start <= shown && shown <= c.end)
+        .map(|c| (c.stream_index, c.text.as_str()))
 }
 
 /// Returns whether `a` and `b` are the same cue, which playback and the reading ahead both found.
@@ -254,21 +261,24 @@ mod tests {
     #[test]
     fn a_delay_shows_cues_later_or_earlier() {
         let mut cues = vec![cue(5.0, "five"), cue(9.0, "nine")];
-        assert_eq!(active_cues(None, &mut cues, 7.5, 2.0), [(2, "five".into())]);
         assert_eq!(
-            active_cues(None, &mut cues, 6.0, -3.0),
-            [(2, "nine".into())]
+            active_cues(None, &mut cues, 7.5, 2.0).collect::<Vec<_>>(),
+            [(2, "five")]
         );
-        assert!(active_cues(None, &mut cues, 5.5, 0.0).len() == 1);
+        assert_eq!(
+            active_cues(None, &mut cues, 6.0, -3.0).collect::<Vec<_>>(),
+            [(2, "nine")]
+        );
+        assert!(active_cues(None, &mut cues, 5.5, 0.0).count() == 1);
     }
 
     #[test]
     fn cues_long_past_are_forgotten_but_kept_for_a_delay() {
         let mut cues = vec![cue(1.0, "one"), cue(20.0, "twenty")];
-        active_cues(None, &mut cues, 10.0, 0.0);
+        assert_eq!(active_cues(None, &mut cues, 10.0, 0.0).count(), 0);
         assert_eq!(cues.len(), 1);
         let mut cues = vec![cue(1.0, "one"), cue(20.0, "twenty")];
-        active_cues(None, &mut cues, 10.0, 8.0);
+        assert_eq!(active_cues(None, &mut cues, 10.0, 8.0).count(), 1);
         assert_eq!(cues.len(), 2);
     }
 }

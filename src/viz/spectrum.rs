@@ -33,7 +33,7 @@ pub(crate) struct Analyzer {
     /// The Welch window of the plan, one weight a sample, as FFplay computes each.
     weights: Vec<f64>,
     input: Vec<f32>,
-    spectra: [Vec<Complex<f32>>; 2],
+    spectrum: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
     levels: [Vec<u8>; 2],
     fine: [Vec<f32>; 2],
@@ -48,7 +48,7 @@ impl Analyzer {
             fft: None,
             weights: Vec::new(),
             input: Vec::new(),
-            spectra: [Vec::new(), Vec::new()],
+            spectrum: Vec::new(),
             scratch: Vec::new(),
             levels: [Vec::new(), Vec::new()],
             fine: [Vec::new(), Vec::new()],
@@ -89,11 +89,27 @@ impl Analyzer {
 
     /// Returns the FFplay weight that turns a magnitude into a level, `sqrt(w * magnitude)`, for a window of `len` samples, scaled from it to the window of FFplay.
     pub fn weight(&self, height: u32, len: usize) -> f64 {
-        let nb_freq = nb_freq(self.bins(height));
-        1.0 / (nb_freq as f64).sqrt() * (2 * nb_freq) as f64 / len as f64
+        weight(self.bins(height), len)
     }
 
     pub fn analyze(&mut self, samples: Samples<'_>, height: u32) -> &[Vec<u8>; 2] {
+        LAST.with_borrow_mut(|last| {
+            self.update(samples, height, last);
+            last.copy_into(&mut self.levels, |value| value as u8);
+        });
+        &self.levels
+    }
+
+    /// Returns the same levels before truncation, including those above 255.
+    pub fn analyze_fine(&mut self, samples: Samples<'_>, height: u32) -> &[Vec<f32>; 2] {
+        LAST.with_borrow_mut(|last| {
+            self.update(samples, height, last);
+            last.copy_into(&mut self.fine, |value| value as f32);
+        });
+        &self.fine
+    }
+
+    fn update(&mut self, samples: Samples<'_>, height: u32, last: &mut Last) {
         let bins = self.bins(height) as usize;
         let len = self.window_len(height, samples.sample_rate);
         let w = self.weight(height, len);
@@ -103,48 +119,49 @@ impl Analyzer {
             w: w.to_bits(),
         };
         let tails = [tail(samples.left, len), tail(samples.right, len)];
-        if LAST.with_borrow(|last| last.matches(key, tails)) {
-            LAST.with_borrow(|last| {
-                for (mine, theirs) in self.levels.iter_mut().zip(&last.levels) {
-                    mine.clone_from(theirs);
-                }
-            });
-            return &self.levels;
+        if last.matches(key, tails) {
+            return;
         }
-        for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
-            self.transform(ch, channel, len);
-            let (Some(spectrum), Some(levels)) = (self.spectra.get(ch), self.levels.get_mut(ch))
-            else {
-                continue;
-            };
-            levels.clear();
-            levels.extend(spectrum.iter().take(bins).map(|&bin| level(bin, w)));
-            // Bins above the input's `Nyquist` frequency stay dark.
-            levels.resize(bins, 0);
+        let fft = self.plan(len);
+        let mono = tails[0] == tails[1];
+        for (kept, channel) in last.tails.iter_mut().zip(tails) {
+            kept.clear();
+            kept.extend_from_slice(channel);
         }
-        LAST.with_borrow_mut(|last| last.keep(key, tails, &self.levels));
-        &self.levels
-    }
-
-    /// Returns the levels of [`Analyzer::analyze`] before FFplay truncates them to whole numbers, and above 255 too, for visuals that place a level between pixels. They are not shared between layers.
-    pub fn analyze_fine(&mut self, samples: Samples<'_>, height: u32) -> &[Vec<f32>; 2] {
-        let bins = self.bins(height) as usize;
-        let len = self.window_len(height, samples.sample_rate);
-        let w = self.weight(height, len);
-        for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
-            self.transform(ch, channel, len);
-            let (Some(spectrum), Some(levels)) = (self.spectra.get(ch), self.fine.get_mut(ch))
-            else {
-                continue;
-            };
+        for (levels, channel) in last
+            .levels
+            .iter_mut()
+            .zip(tails)
+            .take(if mono { 1 } else { 2 })
+        {
+            // Only a short window needs leading silence. Keep the sample loop contiguous.
+            let pad = len - channel.len();
+            let (zeros, input) = self.input.split_at_mut(pad);
+            zeros.fill(0.0);
+            for ((slot, &weight), &sample) in input
+                .iter_mut()
+                .zip(self.weights.iter().skip(pad))
+                .zip(channel)
+            {
+                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
+            }
+            if fft
+                .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
+                .is_err()
+            {
+                debug_assert!(false, "rdft buffers come from the same plan");
+                self.spectrum.fill(Complex::default());
+            }
             levels.clear();
-            levels.extend(spectrum.iter().take(bins).map(|&bin| {
-                let (re, im) = (f64::from(bin.re), f64::from(bin.im));
-                (w * (re * re + im * im).sqrt()).sqrt() as f32
-            }));
+            levels.extend(self.spectrum.iter().take(bins).map(|&bin| level(bin, w)));
+            // Bins above half the sample rate stay dark.
             levels.resize(bins, 0.0);
         }
-        &self.fine
+        if mono {
+            let [left, right] = &mut last.levels;
+            right.clone_from(left);
+        }
+        last.key = Some(key);
     }
 
     fn plan(&mut self, len: usize) -> Arc<dyn RealToComplex<f32>> {
@@ -152,44 +169,30 @@ impl Analyzer {
             Some(fft) if fft.len() == len => fft.clone(),
             _ => {
                 let fft = self.planner.plan_fft_forward(len);
-                let half = len as f64 / 2.0;
-                self.weights = (0..len)
-                    .map(|x| {
-                        let w = (x as f64 - half) / half;
-                        1.0 - w * w
-                    })
-                    .collect();
+                self.weights = welch(len);
                 self.input = fft.make_input_vec();
-                self.spectra = [fft.make_output_vec(), fft.make_output_vec()];
+                self.spectrum = fft.make_output_vec();
                 self.scratch = fft.make_scratch_vec();
                 self.fft = Some(fft.clone());
                 fft
             }
         }
     }
+}
 
-    /// Fills `spectra[ch]` with the Welch-windowed spectrum of the newest `len` samples.
-    fn transform(&mut self, ch: usize, samples: &[f32], len: usize) {
-        let fft = self.plan(len);
-        // Zero-pad at the front when the caller has fewer samples than the window.
-        let tail = tail(samples, len);
-        let padded =
-            std::iter::repeat_n(0.0, len.saturating_sub(tail.len())).chain(tail.iter().copied());
-        for ((value, &weight), sample) in self.input.iter_mut().zip(&self.weights).zip(padded) {
-            *value = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
-        }
-        let Some(spectrum) = self.spectra.get_mut(ch) else {
-            return;
-        };
-        // The buffers come from the same plan, which `realfft` checks; a spectrum it refused stays dark.
-        if fft
-            .process_with_scratch(&mut self.input, spectrum, &mut self.scratch)
-            .is_err()
-        {
-            debug_assert!(false, "rdft buffers come from the same plan");
-            spectrum.fill(Default::default());
-        }
-    }
+pub(super) fn welch(len: usize) -> Vec<f64> {
+    let half = len as f64 / 2.0;
+    (0..len)
+        .map(|x| {
+            let w = (x as f64 - half) / half;
+            1.0 - w * w
+        })
+        .collect()
+}
+
+pub(super) fn weight(bins: u32, len: usize) -> f64 {
+    let n = nb_freq(bins);
+    1.0 / (n as f64).sqrt() * (2 * n) as f64 / len as f64
 }
 
 /// The newest `len` samples of `samples`, or all of them where there are fewer, which the window pads in front.
@@ -216,7 +219,8 @@ struct Key {
 struct Last {
     key: Option<Key>,
     tails: [Vec<f32>; 2],
-    levels: [Vec<u8>; 2],
+    /// Keep double precision so the spectrogram truncates before any rounding to a float.
+    levels: [Vec<f64>; 2],
 }
 
 impl Last {
@@ -224,14 +228,10 @@ impl Last {
         self.key == Some(key) && self.tails[0] == tails[0] && self.tails[1] == tails[1]
     }
 
-    fn keep(&mut self, key: Key, tails: [&[f32]; 2], levels: &[Vec<u8>; 2]) {
-        self.key = Some(key);
-        for (kept, tail) in self.tails.iter_mut().zip(tails) {
-            kept.clear();
-            kept.extend_from_slice(tail);
-        }
-        for (kept, level) in self.levels.iter_mut().zip(levels) {
-            kept.clone_from(level);
+    fn copy_into<T>(&self, out: &mut [Vec<T>; 2], convert: impl Fn(f64) -> T) {
+        for (dst, src) in out.iter_mut().zip(&self.levels) {
+            dst.clear();
+            dst.extend(src.iter().copied().map(&convert));
         }
     }
 }
@@ -241,13 +241,13 @@ pub(crate) fn nb_freq(height: u32) -> usize {
     (2 * height as usize).max(2).next_power_of_two() / 2
 }
 
-/// Maps a spectrum bin to a color channel the way FFplay does, including truncation.
+/// Returns the level of a spectrum bin before FFplay truncates it to a color channel.
 ///
 /// The magnitude is the root of the sum of squares, as FFplay takes it for the left channel, in double precision; its `hypot` for the right channel gives the same levels, for none of 10 million bins from silence to past full scale differs, and takes more than twice as long.
-fn level(bin: Complex<f32>, w: f64) -> u8 {
+pub(super) fn level(bin: Complex<f32>, w: f64) -> f64 {
     let (re, im) = (f64::from(bin.re), f64::from(bin.im));
     let magnitude = (re * re + im * im).sqrt();
-    ((w * magnitude).sqrt() as i64).min(255) as u8
+    (w * magnitude).sqrt()
 }
 
 /// Returns the `rdft` color of FFplay for a left and a right level: red is the left channel, green the right, and blue their average.
@@ -260,7 +260,7 @@ pub(crate) fn color(left: u8, right: u8) -> [u8; 3] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Span {
+pub(super) enum Span {
     /// The loudest bin in `lo..hi`, so narrow tones survive shrinking.
     Max(usize, usize),
     /// A blend of bin `lo` and the next one, where a position is narrower than a bin.
@@ -326,18 +326,22 @@ impl Bands {
         }
     }
 
-    /// Returns what [`Bands::level`] returns, for levels that are not whole numbers.
     pub fn value(&self, i: usize, levels: &[f32]) -> f32 {
+        self.spans.get(i).map_or(0.0, |span| span.value(levels))
+    }
+}
+
+impl Span {
+    pub(super) fn value(self, levels: &[f32]) -> f32 {
         let at = |bin: usize| levels.get(bin).copied().unwrap_or(0.0);
-        match self.spans.get(i) {
-            Some(&Span::Max(lo, hi)) => levels
+        match self {
+            Self::Max(lo, hi) => levels
                 .get(lo..hi)
                 .map_or(0.0, |span| span.iter().copied().fold(0.0, f32::max)),
-            Some(&Span::Blend(lo, t)) => {
+            Self::Blend(lo, t) => {
                 let (a, b) = (at(lo), at((lo + 1).min(levels.len().saturating_sub(1))));
                 a + (b - a) * t
             }
-            None => 0.0,
         }
     }
 }
@@ -375,8 +379,15 @@ mod tests {
         let (mut first, mut second) = (Analyzer::new(), Analyzer::new());
         first.analyze(samples, 300);
         let shared = second.analyze(samples, 300).clone();
-        assert!(LAST.with_borrow(|last| last.key.is_some()));
+        assert!(second.fft.is_none());
+        let fine = second.analyze_fine(samples, 300).clone();
+        assert!(second.fft.is_none());
+        assert!(fine[0].iter().any(|&v| v > 255.0));
         assert_eq!(shared, alone(None, samples, 300));
+        forget();
+        assert_eq!(fine, *Analyzer::new().analyze_fine(samples, 300));
+        assert_eq!(shared, *second.analyze(samples, 300));
+        assert!(second.fft.is_none());
 
         // Another reference height shows other bins, and analyzes on its own.
         forget();
@@ -429,7 +440,7 @@ mod tests {
             );
             let hypot = f64::from(bin.re).hypot(f64::from(bin.im));
             let expected = ((w * hypot).sqrt() as i64).min(255) as u8;
-            assert_eq!(level(bin, w), expected, "{bin:?}");
+            assert_eq!(level(bin, w) as u8, expected, "{bin:?}");
         }
     }
 

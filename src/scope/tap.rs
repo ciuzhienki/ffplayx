@@ -61,7 +61,7 @@ impl Tap {
         self.context.sample_rate()
     }
 
-    /// Fills `left` and `right` with up to `len` of the newest samples, oldest first.
+    /// Reads the whole analyser window. The stage takes the newest samples of each channel.
     pub(crate) fn read(&self, len: usize, left: &mut Vec<f32>, right: &mut Vec<f32>) {
         let window = len.clamp(MIN_WINDOW, MAX_WINDOW).next_power_of_two();
         for (analyser, out) in self.analysers.iter().zip([left, right]) {
@@ -70,7 +70,6 @@ impl Tap {
             }
             out.resize(window, 0.0);
             analyser.get_float_time_domain_data(out);
-            out.drain(..window.saturating_sub(len));
         }
     }
 }

@@ -57,7 +57,7 @@ fn close_bass_tones_stand_as_bars_of_their_own() {
     // FFplay shows as many bins as the window is tall, of 44100 / 4096 Hz each.
     let top_hz = 1080.0 * f64::from(RATE) / 4096.0;
     let bar = |hz: f64| ((hz / 20.0).ln() / (top_hz / 20.0).ln() * n as f64).round() as usize;
-    let level = |hz: f64| bars.targets[bar(hz)][0];
+    let level = |hz: f64| bars.bars[bar(hz)].levels[0];
     let (low, valley, high) = (level(50.0), level(55.7), level(62.0));
     assert!(
         low > valley + 20.0 && high > valley + 20.0,
@@ -141,6 +141,11 @@ fn bars_sink_smoothly_while_the_peak_holds() {
     assert_eq!(look.heights, [after; 2]);
     assert_eq!(look.cap.map(|c| c.0), Some(before));
     assert_eq!(lit_rows(&frame, 0), after + CAP_ROWS);
+
+    // A new source starts without the previous peaks, even at the same width.
+    bars.reset();
+    draw(&mut bars, &mut frame, &silence, &silence);
+    assert_eq!(lit_rows(&frame, 0), 0);
 }
 
 #[test]

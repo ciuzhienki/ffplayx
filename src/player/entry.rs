@@ -8,7 +8,7 @@ use web_sys::{Blob, File, Url};
 
 use crate::files::LocalFile;
 #[cfg(feature = "desktop")]
-use crate::subtitle::Cue;
+use crate::subtitle::Cues;
 use crate::tags::Meta;
 #[cfg(feature = "web")]
 use ffplayx::noted::OrNote;
@@ -146,7 +146,7 @@ impl Drop for ObjectUrl {
 
 #[cfg(feature = "desktop")]
 pub enum SubtitleSource {
-    External(Vec<Cue>),
+    External(Cues),
     Embedded(usize),
 }
 

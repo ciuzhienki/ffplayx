@@ -6,7 +6,7 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
-use super::spectrum::{LOG_MIN_HZ, nb_freq};
+use super::spectrum::{Analyzer, Bands, LOG_MIN_HZ, Scale, Span, level, weight, welch};
 use super::{SAMPLE_SCALE, Samples};
 
 /// Lowest and highest frequencies (Hz) of the one-octave cosine blend from the long low-frequency window to the standard FFplay window.
@@ -26,6 +26,55 @@ const LOW_FFT_LEN: usize = 8192;
 const MAX_INPUT_LEN: usize = 24_576;
 
 const MAX_DECIM: usize = 16;
+
+/// The same logarithmic spectrum drives bar heights and the persistence trace.
+pub(super) struct LogSpectrum {
+    pub high: Analyzer,
+    pub low: LowBand,
+    bands: Bands,
+    low_map: LowMap,
+}
+
+impl LogSpectrum {
+    pub fn new() -> Self {
+        Self {
+            high: Analyzer::new(),
+            low: LowBand::new(),
+            bands: Bands::default(),
+            low_map: LowMap::default(),
+        }
+    }
+
+    pub fn window_len(&self, height: u32, sample_rate: f32) -> usize {
+        self.high
+            .window_len(height, sample_rate)
+            .max(LowBand::window_len(sample_rate))
+    }
+
+    /// Returns a level lookup for each channel, retaining headroom above white.
+    pub fn analyze(
+        &mut self,
+        samples: Samples<'_>,
+        height: u32,
+        positions: u32,
+    ) -> [impl Fn(usize) -> f32 + '_; 2] {
+        let bins = self.high.bins(height);
+        let bin_hz = self.high.bin_hz(height, samples.sample_rate);
+        self.bands.update(Scale::Log, positions, bins, bin_hz);
+        let [left, right] = self.high.analyze_fine(samples, height);
+        let [bass_l, bass_r] = self.low.analyze(samples, bins);
+        self.low_map.update(
+            positions,
+            bins,
+            bin_hz,
+            LowBand::bin_hz(samples.sample_rate),
+            bass_l.len(),
+        );
+        let (bands, map) = (&self.bands, &self.low_map);
+        [(left, bass_l), (right, bass_r)]
+            .map(|(high, low)| move |i| map.blend(i, low, || bands.value(i, high)))
+    }
+}
 
 /// Decimation and window geometry for one input sample rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,15 +147,25 @@ impl LowBand {
     /// Analyzes both channels up to just past [`CROSSOVER_HI`], calibrated to match [`Analyzer::analyze_fine`](super::spectrum::Analyzer::analyze_fine) for `ref_bins`.
     pub fn analyze(&mut self, samples: Samples<'_>, ref_bins: u32) -> &[Vec<f32>; 2] {
         let layout = Layout::for_rate(samples.sample_rate);
-        let fft = self.prepare(layout);
         let bin_hz = Self::bin_hz(samples.sample_rate);
         let max_bin = LOW_FFT_LEN / 2 + 1;
         let needed = ((CROSSOVER_HI / bin_hz).ceil() as usize + 4).min(max_bin);
-        let nb = nb_freq(ref_bins);
-        // Same coherent scaling as `Analyzer::weight`, using the decimated Welch window length so steady tones match to 0 dB across the crossover.
-        let w = 1.0 / (nb as f64).sqrt() * (2 * nb) as f64 / layout.decimated_len as f64;
+        if samples.is_silent() {
+            for levels in &mut self.levels {
+                levels.clear();
+                levels.resize(needed, 0.0);
+            }
+            return &self.levels;
+        }
+        let fft = self.prepare(layout);
+        let w = weight(ref_bins, layout.decimated_len);
 
-        for (ch, channel) in [samples.left, samples.right].into_iter().enumerate() {
+        let mono = samples.left == samples.right;
+        for (ch, channel) in [samples.left, samples.right]
+            .into_iter()
+            .take(if mono { 1 } else { 2 })
+            .enumerate()
+        {
             self.fill_input(channel, layout);
             if fft
                 .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
@@ -117,11 +176,17 @@ impl LowBand {
             }
             if let Some(levels) = self.levels.get_mut(ch) {
                 levels.clear();
-                levels.extend(self.spectrum.iter().take(needed).map(|&bin| {
-                    let (re, im) = (f64::from(bin.re), f64::from(bin.im));
-                    (w * (re * re + im * im).sqrt()).sqrt() as f32
-                }));
+                levels.extend(
+                    self.spectrum
+                        .iter()
+                        .take(needed)
+                        .map(|&bin| level(bin, w) as f32),
+                );
             }
+        }
+        if mono {
+            let [left, right] = &mut self.levels;
+            right.clone_from(left);
         }
         &self.levels
     }
@@ -147,13 +212,7 @@ impl LowBand {
         } else {
             Vec::new()
         };
-        let half = layout.decimated_len as f64 / 2.0;
-        self.weights = (0..layout.decimated_len)
-            .map(|x| {
-                let w = (x as f64 - half) / half;
-                1.0 - w * w
-            })
-            .collect();
+        self.weights = welch(layout.decimated_len);
         fft
     }
 
@@ -213,35 +272,12 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     sums.iter().sum::<f32>() + rest
 }
 
-#[derive(Clone, Copy, Debug)]
-enum LowSpan {
-    /// Peak bin in `lo..hi`, used where a position spans at least one low-band bin.
-    Max(usize, usize),
-    /// Linear blend between `lo` and `lo + 1`, used where zero-padded bins are narrower than a position.
-    Blend(usize, f32),
-}
-
-impl LowSpan {
-    fn value(self, levels: &[f32]) -> f32 {
-        let at = |bin: usize| levels.get(bin).copied().unwrap_or(0.0);
-        match self {
-            Self::Max(lo, hi) => levels
-                .get(lo..hi)
-                .map_or(0.0, |span| span.iter().copied().fold(0.0, f32::max)),
-            Self::Blend(lo, t) => {
-                let (a, b) = (at(lo), at((lo + 1).min(levels.len().saturating_sub(1))));
-                a + (b - a) * t
-            }
-        }
-    }
-}
-
 /// Maps each position on a log axis up to [`CROSSOVER_HI`], a screen column or a bar, to its low-band bin span and its weight in the blend across the crossover.
 #[derive(Default)]
-pub(super) struct LowMap {
+struct LowMap {
     key: Option<(u32, u32, u64, u64)>,
     /// The positions from the lowest that use the low-band spectrum, each with `(weight, span)`.
-    columns: Vec<(f32, LowSpan)>,
+    columns: Vec<(f32, Span)>,
 }
 
 impl LowMap {
@@ -285,22 +321,22 @@ impl LowMap {
             let (start, end) = (f0 / low_bin_hz, f1 / low_bin_hz);
             let span = if end - start >= 1.0 {
                 let lo = (start.floor() as usize).min(low_bins - 1);
-                LowSpan::Max(lo, (end.ceil() as usize).clamp(lo + 1, low_bins))
+                Span::Max(lo, (end.ceil() as usize).clamp(lo + 1, low_bins))
             } else {
                 let center = fc / low_bin_hz;
                 let lo = (center.floor() as usize).min(low_bins - 1);
-                LowSpan::Blend(lo, (center - lo as f64).clamp(0.0, 1.0) as f32)
+                Span::Blend(lo, (center - lo as f64).clamp(0.0, 1.0) as f32)
             };
             self.columns.push((weight, span));
         }
     }
 
     /// Returns the level of position `x`: from the low band, or the level `hi_level` of [`Bands`](super::spectrum::Bands), or a blend of both across the crossover.
-    pub fn blend(&self, x: usize, low_levels: &[f32], hi_level: f32) -> f32 {
+    pub fn blend(&self, x: usize, low_levels: &[f32], hi_level: impl FnOnce() -> f32) -> f32 {
         match self.columns.get(x) {
             Some(&(weight, span)) if weight >= 1.0 => span.value(low_levels),
-            Some(&(weight, span)) => span.value(low_levels) * weight + hi_level * (1.0 - weight),
-            None => hi_level,
+            Some(&(weight, span)) => span.value(low_levels) * weight + hi_level() * (1.0 - weight),
+            None => hi_level(),
         }
     }
 }

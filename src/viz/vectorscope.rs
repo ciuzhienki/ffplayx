@@ -1,7 +1,7 @@
 //! The vectorscope: the left channel on the horizontal axis against the right on the vertical, redrawn each period as a glowing white trace after the vectorscope of Academo.
 
-use super::phosphor::{self, MAX_PERIODS_PER_DRAW};
-use super::{Frame, Rect, Samples, Visualizer};
+use super::phosphor;
+use super::{Cadence, Frame, Rect, Samples, Visualizer};
 
 /// The quietest sample that draws a trace, one step of 16-bit audio, so that digital silence leaves the frame dark.
 const SILENCE: f32 = 1.0 / 32768.0;
@@ -21,8 +21,7 @@ const MAX_DIST_SQ: f32 = MAX_DIST * MAX_DIST;
 ///
 /// Each period clears the frame and traces the latest window once with three stacked strokes, a white core 1 pixel wide and two translucent halos 3 and 4 pixels wide, on black, so black turns transparent when layered over a spectrogram.
 pub struct Vectorscope {
-    period: f64,
-    pending: f64,
+    cadence: Cadence,
     /// Squared distance in pixels from each pixel center to the nearest segment of the current frame, capped at [`MAX_DIST_SQ`].
     dist_sq: Vec<f32>,
     size: (u32, u32),
@@ -77,12 +76,11 @@ impl Area {
 }
 
 impl Vectorscope {
-    pub const DEFAULT_PERIOD: f64 = 0.02;
+    pub const DEFAULT_PERIOD: f64 = super::Rdft::DEFAULT_PERIOD;
 
     pub fn new() -> Self {
         Self {
-            period: Self::DEFAULT_PERIOD,
-            pending: 0.0,
+            cadence: Cadence::default(),
             dist_sq: Vec::new(),
             size: (0, 0),
             traced: None,
@@ -124,6 +122,17 @@ impl Vectorscope {
         let min_y = -pad;
         let max_x = f64::from(size.0.saturating_sub(1)) + pad;
         let max_y = f64::from(size.1.saturating_sub(1)) + pad;
+        if x0 >= min_x
+            && x0 <= max_x
+            && x1 >= min_x
+            && x1 <= max_x
+            && y0 >= min_y
+            && y0 <= max_y
+            && y1 >= min_y
+            && y1 <= max_y
+        {
+            return Some((from, to));
+        }
         let mut t0 = 0.0f64;
         let mut t1 = 1.0f64;
         for (p, q) in [
@@ -164,12 +173,13 @@ impl Vectorscope {
         };
         let (width, height) = size;
         let (w_max, h_max) = (width as i32 - 1, height as i32 - 1);
-        // The pixels within reach of the segment, which the loops below stay inside.
+        // Only integer pixel centers within the outer stroke can light up.
+        let (x_bound_lo, x_bound_hi) = (x0.min(x1) - MAX_DIST, x0.max(x1) + MAX_DIST);
         let near = Area {
-            x0: floor_i32(x0.min(x1) - MAX_DIST).clamp(0, w_max) as u32,
-            y0: floor_i32(y0.min(y1) - MAX_DIST).clamp(0, h_max) as u32,
-            x1: ceil_i32(x0.max(x1) + MAX_DIST).clamp(0, w_max) as u32,
-            y1: ceil_i32(y0.max(y1) + MAX_DIST).clamp(0, h_max) as u32,
+            x0: ceil_i32(x_bound_lo).clamp(0, w_max) as u32,
+            y0: ceil_i32(y0.min(y1) - MAX_DIST).clamp(0, h_max) as u32,
+            x1: floor_i32(x_bound_hi).clamp(0, w_max) as u32,
+            y1: floor_i32(y0.max(y1) + MAX_DIST).clamp(0, h_max) as u32,
         };
         self.traced = Area::add(self.traced, near);
         let stride = width as usize;
@@ -177,14 +187,10 @@ impl Vectorscope {
         let len_sq = dx * dx + dy * dy;
 
         if len_sq <= 1e-6 {
-            let x_lo = floor_i32(x0 - MAX_DIST).max(0);
-            let x_hi = ceil_i32(x0 + MAX_DIST).min(w_max);
-            let y_lo = floor_i32(y0 - MAX_DIST).max(0);
-            let y_hi = ceil_i32(y0 + MAX_DIST).min(h_max);
-            for y in y_lo..=y_hi {
+            for y in near.y0..=near.y1 {
                 let ry = y as f32 - y0;
                 let row = y as usize * stride;
-                for x in x_lo..=x_hi {
+                for x in near.x0..=near.x1 {
                     let rx = x as f32 - x0;
                     let d_sq = rx * rx + ry * ry;
                     if d_sq < MAX_DIST_SQ
@@ -198,28 +204,20 @@ impl Vectorscope {
         }
 
         let inv_len_sq = 1.0 / len_sq;
-        let (x_min, x_max) = (x0.min(x1), x0.max(x1));
-        let (y_min, y_max) = (y0.min(y1), y0.max(y1));
-        let y_lo = floor_i32(y_min - MAX_DIST).max(0);
-        let y_hi = ceil_i32(y_max + MAX_DIST).min(h_max);
-        let (x_bound_lo, x_bound_hi) = (x_min - MAX_DIST, x_max + MAX_DIST);
         // A row at a time, whatever the slope, so that the pixels of a row, which lie together in memory, are visited together, in a loop that the compiler turns into one on several pixels at once. Where the segment is across a row, the pixels near it are those within `span` of where it crosses.
         let across = dy.abs() > 1e-3;
         let slope = if across { dx / dy } else { 0.0 };
         let span = MAX_DIST * (1.0 + slope * slope).sqrt();
-        for y in y_lo..=y_hi {
+        for y in near.y0..=near.y1 {
             let fy = y as f32;
             let (x_lo, x_hi) = if across {
                 let x_line = x0 + (fy - y0) * slope;
                 (
-                    floor_i32((x_line - span).max(x_bound_lo)).max(0),
-                    ceil_i32((x_line + span).min(x_bound_hi)).min(w_max),
+                    ceil_i32((x_line - span).max(x_bound_lo)).max(0),
+                    floor_i32((x_line + span).min(x_bound_hi)).min(w_max),
                 )
             } else {
-                (
-                    floor_i32(x_bound_lo).max(0),
-                    ceil_i32(x_bound_hi).min(w_max),
-                )
+                (near.x0 as i32, near.x1 as i32)
             };
             if x_lo > x_hi {
                 continue;
@@ -407,7 +405,9 @@ fn newest(samples: Samples<'_>, count: usize) -> (&[f32], &[f32]) {
 impl Visualizer for Vectorscope {
     /// The samples of one period, which the trace draws.
     fn window_len(&self, _width: u32, _height: u32, sample_rate: f32) -> usize {
-        (self.period * f64::from(sample_rate)).ceil().max(1.0) as usize
+        (self.cadence.period() * f64::from(sample_rate))
+            .ceil()
+            .max(1.0) as usize
     }
 
     fn frame_size(&self, width: u32, height: u32) -> (u32, u32) {
@@ -419,33 +419,27 @@ impl Visualizer for Vectorscope {
         if width == 0 || height == 0 {
             return;
         }
-        self.pending += elapsed.max(0.0);
-        let due = ((self.pending + 1e-9) / self.period).floor();
-        if due < 1.0 {
+        if self.cadence.advance(elapsed).is_none() {
             return;
         }
-        self.pending = if due > MAX_PERIODS_PER_DRAW {
-            0.0
-        } else {
-            (self.pending - due * self.period).max(0.0)
-        };
-
-        let rate = f64::from(samples.sample_rate.max(1.0));
-        let (left, right) = newest(samples, (self.period * rate).ceil().max(1.0) as usize);
+        let count = self.window_len(width, height, samples.sample_rate.max(1.0));
+        let (left, right) = newest(samples, count);
 
         self.fit(width, height);
         self.trace(left, right, frame);
     }
 
+    fn draw_intermediate(&mut self, _: Samples<'_>, elapsed: f64, _: &mut Frame) {
+        // A trace contains only the last period, with no history from earlier periods.
+        self.cadence.advance(elapsed);
+    }
+
     fn set_period(&mut self, period: f64) {
-        if period > 0.0 {
-            self.period = period;
-            self.pending = 0.0;
-        }
+        self.cadence.set_period(period);
     }
 
     fn reset(&mut self) {
-        self.pending = 0.0;
+        self.cadence.reset();
         self.shown = Shown::Unknown;
     }
 }

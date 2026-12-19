@@ -81,12 +81,16 @@ pub(super) fn present(layer: &mut Layer, blend: Blend) -> Result<(), JsValue> {
         clear(ctx, blend, (w, h));
     }
     for &rect in &update.rects {
-        blend.copy_rect(&layer.frame, rect, &mut layer.target.scratch);
-        let image = ImageData::new_with_u8_clamped_array_and_sh(
-            Clamped(&layer.target.scratch),
-            rect.width,
-            rect.height,
-        )?;
+        let pixels = if blend == Blend::Opaque
+            && let Some(bytes) = layer.frame.contiguous(rect)
+        {
+            bytes
+        } else {
+            blend.copy_rect(&layer.frame, rect, &mut layer.target.scratch);
+            &layer.target.scratch
+        };
+        let image =
+            ImageData::new_with_u8_clamped_array_and_sh(Clamped(pixels), rect.width, rect.height)?;
         ctx.put_image_data(&image, f64::from(rect.x), f64::from(rect.y))?;
     }
     Ok(())

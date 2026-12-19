@@ -122,8 +122,7 @@ impl Player {
         self.position.set(0.0);
         self.duration.set(entry.duration.unwrap_or(f64::NAN));
         self.start(&media);
-        let candidates = self.picked.peek().clone();
-        self.attach_subtitles(candidates);
+        self.attach_subtitles(&self.picked.peek());
         for file in entry.subtitles {
             self.add_subtitle(entry.id, file.name(), file, false);
         }
@@ -364,7 +363,7 @@ impl Player {
             .engine
             .peek()
             .as_ref()
-            .is_some_and(|e| e.snapshot().ended);
+            .is_some_and(|e| e.read_snapshot(|s| s.ended));
         if self.playlist.peek().current().is_none() || at_end {
             let any = self.playlist.peek().items().any(Entry::playable);
             if any {

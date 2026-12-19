@@ -14,9 +14,7 @@ use super::captions::attached;
 #[cfg(feature = "web")]
 use super::describe_js;
 use super::entry::AttachedSubtitle;
-use super::local::{
-    FileKey, file_key, find_file, is_media, is_playlist, read_text, resolve_local_item,
-};
+use super::local::{FileIndex, FileKey, file_key, is_media, is_playlist, read_text};
 use super::{Entry, Media, ObjectUrl, Player, Tags, web_address};
 use crate::files::{self, LocalFile, Picked};
 use crate::hooks::random;
@@ -58,6 +56,7 @@ impl Player {
         // Media of the types that the desktop app plays and this browser does not, by extension, which the warning names.
         #[cfg(feature = "web")]
         let mut elsewhere: Vec<String> = Vec::new();
+        let mut picked_files = self.picked.write();
         for picked in files {
             if is_playlist(&picked.path) {
                 // A folder adds every media file in it, so a playlist inside it is left alone; only a playlist picked or dropped itself is imported.
@@ -66,10 +65,10 @@ impl Player {
                 }
             } else if subtitle::has_subtitle_extension(&picked.path) {
                 subtitles.push(picked.clone());
-                self.picked.write().push(picked);
+                picked_files.push(picked);
             } else if is_media(&picked) {
                 media.push(picked.clone());
-                self.picked.write().push(picked);
+                picked_files.push(picked);
             } else {
                 #[cfg(feature = "web")]
                 if crate::media_types::is_media_elsewhere(&picked.path) {
@@ -80,6 +79,7 @@ impl Player {
                 skipped += 1;
             }
         }
+        drop(picked_files);
         let mut problems = Vec::new();
         #[cfg(feature = "web")]
         if !elsewhere.is_empty() {
@@ -348,7 +348,8 @@ impl Player {
     }
 
     pub(super) fn import(mut self, items: Vec<Item>, settings: Import) {
-        let picked = self.picked.peek().clone();
+        let picked = self.picked.peek();
+        let mut files = FileIndex::new(&picked);
         let mut missing = 0;
         let entries: Vec<(String, Entry)> = items
             .into_iter()
@@ -357,19 +358,19 @@ impl Player {
                 let media = if format::is_url(&item.location) {
                     Media::Url(item.location.clone())
                 } else {
-                    resolve_local_item(
-                        &picked,
-                        &item.location,
-                        #[cfg(feature = "desktop")]
-                        settings.base_dir.as_deref(),
-                    )
-                    .map_or_else(
-                        || {
-                            missing += 1;
-                            Media::Missing
-                        },
-                        Media::File,
-                    )
+                    files
+                        .resolve(
+                            &item.location,
+                            #[cfg(feature = "desktop")]
+                            settings.base_dir.as_deref(),
+                        )
+                        .map_or_else(
+                            || {
+                                missing += 1;
+                                Media::Missing
+                            },
+                            Media::File,
+                        )
                 };
                 // Subtitle files that the playlist names, where they are found; those at web addresses are not fetched.
                 let named = item
@@ -377,8 +378,7 @@ impl Player {
                     .iter()
                     .filter(|location| !format::is_url(location))
                     .filter_map(|location| {
-                        resolve_local_item(
-                            &picked,
+                        files.resolve(
                             location,
                             #[cfg(feature = "desktop")]
                             settings.base_dir.as_deref(),
@@ -397,6 +397,8 @@ impl Player {
                 (format!("{i:08}"), entry)
             })
             .collect();
+        drop(files);
+        drop(picked);
         let count = entries.len();
         let mut list = Playlist::new(settings.shuffle);
         list.set_repeat(
@@ -429,11 +431,12 @@ impl Player {
     }
 
     fn resolve_missing(mut self) -> usize {
-        let picked = self.picked.peek().clone();
+        let picked = self.picked.peek();
+        let mut files = FileIndex::new(&picked);
         let mut found = 0;
         for entry in self.playlist.write().items_mut() {
             if entry.media == Media::Missing
-                && let Some(file) = find_file(&picked, &entry.path)
+                && let Some(file) = files.find(&entry.path)
             {
                 entry.media = Media::File(file);
                 entry.broken = None;
@@ -454,7 +457,7 @@ impl Player {
                 .engine
                 .peek()
                 .as_ref()
-                .is_none_or(|e| e.snapshot().ended);
+                .is_none_or(|e| e.read_snapshot(|s| s.ended));
         if !idle {
             return;
         }

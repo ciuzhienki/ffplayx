@@ -18,12 +18,12 @@ mod windowed;
 
 pub use bars::Bars;
 pub use catch_up::CatchUp;
-pub use frame::{Frame, Rect, brightness_to_alpha};
+pub use frame::{Blend, Frame, Rect, brightness_to_alpha};
 pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
 pub use persistence::Persistence;
 pub use rdft::Rdft;
 pub use reassigned::Reassigned;
-pub use stage::{Blend, Layer, Stage, Update};
+pub use stage::{Layer, Stage, Update};
 pub use vectorscope::Vectorscope;
 
 /// FFplay draws from 16-bit samples, so float samples are scaled to that range first.
@@ -47,6 +47,16 @@ pub struct Samples<'a> {
     pub left: &'a [f32],
     pub right: &'a [f32],
     pub sample_rate: f32,
+}
+
+impl Samples<'_> {
+    /// Only exact digital silence can skip an analysis without changing faint details.
+    fn is_silent(self) -> bool {
+        self.left
+            .iter()
+            .chain(self.right)
+            .all(|&sample| sample == 0.0)
+    }
 }
 
 /// What the visuals draw, as the statistics panel shows it.
@@ -82,6 +92,12 @@ pub trait Visualizer {
     ///
     /// The caller passes zero `elapsed` while playback is paused, and marks every changed region with [`Frame::mark`].
     fn draw(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame);
+
+    /// Advances a pixel layer while catching up. Another step follows before the target sees the frame.
+    /// A visual that replaces the picture may defer painting while still updating its history.
+    fn draw_intermediate(&mut self, samples: Samples<'_>, elapsed: f64, frame: &mut Frame) {
+        self.draw(samples, elapsed, frame);
+    }
 
     /// Updates the screen reference height used to size the spectrum analysis, if supported.
     fn set_reference_height(&mut self, _height: Option<u32>) {}

@@ -88,7 +88,7 @@ fn a_click_moves_to_the_column_of_its_moment() {
     let mut samples = vec![0.0; len];
     let before = (period * f64::from(RATE)) as usize;
     samples[len / 2 - before] = 0.9;
-    visual.period = period;
+    visual.set_period(period);
     visual.analyze(mono(&samples), height);
     // The phase places it there; energy it cannot place stays in the column of the window.
     let placed: Vec<_> = visual
@@ -176,7 +176,10 @@ fn the_cursor_advances_per_period_redraws_the_columns_behind_it_and_wraps() {
     wide.take_dirty();
     visual.reset();
     visual.draw(mono(&silence), 10.0, &mut wide);
-    assert_eq!(wide.take_dirty().len(), MAX_COLUMNS_PER_DRAW as usize);
+    assert_eq!(
+        wide.take_dirty().len(),
+        crate::viz::pacing::MAX_COLUMNS_PER_DRAW as usize
+    );
 }
 
 #[test]

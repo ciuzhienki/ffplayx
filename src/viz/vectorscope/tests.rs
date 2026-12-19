@@ -285,3 +285,31 @@ fn only_the_area_of_the_trace_and_the_one_before_is_painted() {
         assert_eq!(frame.take_dirty(), [frame.bounds()]);
     }
 }
+
+#[test]
+fn tight_stroke_bounds_cover_every_lit_pixel() {
+    let mut scope = Vectorscope::new();
+    let size = (61, 47);
+    for (from, to) in [
+        ((1.5, 8.3), (59.5, 9.3)),
+        ((40.0, 40.0), (40.1, 0.25)),
+        ((-2.0, 0.0), (62.0, 46.0)),
+        ((6.3, 7.9), (6.3, 7.9)),
+    ] {
+        scope.fit(size.0, size.1);
+        scope.trace_segment(from, to, size);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let (rx, ry) = (x as f32 - from.0, y as f32 - from.1);
+                let t = ((rx * dx + ry * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+                let expected = Vectorscope::shade((rx - t * dx).powi(2) + (ry - t * dy).powi(2));
+                let actual = Vectorscope::shade(scope.dist_sq[(y * size.0 + x) as usize]);
+                assert!(
+                    actual.abs_diff(expected) <= 1,
+                    "at ({x},{y}) {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}

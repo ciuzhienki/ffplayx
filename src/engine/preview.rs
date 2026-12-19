@@ -6,11 +6,12 @@ use std::thread::{self, JoinHandle};
 use ffmpeg::format::Pixel;
 use ffmpeg::format::stream::Disposition;
 use ffmpeg::media::Type;
-use ffmpeg::software::scaling::{Context as Scaler, Flags};
+use ffmpeg::software::scaling::Flags;
 use ffmpeg::{Packet, frame};
 use ffmpeg_next as ffmpeg;
 
 use super::payload::fit_size;
+use super::scale::VideoScaler;
 use crate::noted::OrNote;
 
 /// Maximum preview thumbnail dimensions in CSS pixels.
@@ -22,7 +23,7 @@ struct Session {
     input: ffmpeg::format::context::Input,
     stream_index: usize,
     decoder: ffmpeg::decoder::Video,
-    scaler: Option<(u32, u32, Scaler)>,
+    scaler: VideoScaler,
 }
 
 enum PreviewCmd {
@@ -140,7 +141,7 @@ fn open_session(source: &str) -> Option<Session> {
         input,
         stream_index,
         decoder,
-        scaler: None,
+        scaler: VideoScaler::new(Flags::BILINEAR),
     })
 }
 
@@ -176,26 +177,7 @@ fn decode_at(session: &mut Session, seconds: f64) -> Option<Vec<u8>> {
 
 fn scale_to_bmp(session: &mut Session, src: &frame::Video) -> Option<Vec<u8>> {
     let (dst_w, dst_h) = fit_size(src.width(), src.height(), MAX_W, MAX_H);
-    let need_scaler = session
-        .scaler
-        .as_ref()
-        .is_none_or(|(w, h, _)| *w != dst_w || *h != dst_h);
-    if need_scaler {
-        let scaler = Scaler::get(
-            src.format(),
-            src.width(),
-            src.height(),
-            Pixel::BGRA,
-            dst_w,
-            dst_h,
-            Flags::BILINEAR,
-        )
-        .ok()?;
-        session.scaler = Some((dst_w, dst_h, scaler));
-    }
-    let (_, _, scaler) = session.scaler.as_mut()?;
-    let mut bgra = frame::Video::empty();
-    scaler.run(src, &mut bgra).ok()?;
+    let bgra = session.scaler.convert(src, (Pixel::BGRA, dst_w, dst_h))?;
     let stride = bgra.stride(0);
     let row_bytes = (dst_w as usize) * 4;
     let data = bgra.data(0);

@@ -6,6 +6,18 @@ pub struct Rect {
     pub height: u32,
 }
 
+impl Rect {
+    pub(super) fn union(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+}
+
 /// An opaque RGBA image with a top-left origin that tracks which regions changed.
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
@@ -27,11 +39,8 @@ impl Frame {
         self.width = width;
         self.height = height;
         // In place, without a temporary image: a window being resized does this every frame.
-        self.pixels.clear();
         self.pixels.resize(width as usize * height as usize * 4, 0);
-        for pixel in self.pixels.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
-        }
+        self.pixels.as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
         self.dirty.clear();
         self.mark(self.bounds());
     }
@@ -104,6 +113,14 @@ impl Frame {
             if self.dirty.last() == Some(&full) {
                 return;
             }
+            if let Some(previous) = self.dirty.last_mut()
+                && previous.x == rect.x
+                && previous.width == rect.width
+                && previous.y + previous.height == rect.y
+            {
+                previous.height += rect.height;
+                return;
+            }
             if rect == full {
                 self.dirty.clear();
             }
@@ -116,46 +133,90 @@ impl Frame {
     }
 
     pub fn copy_rect(&self, rect: Rect, out: &mut Vec<u8>) {
-        debug_assert!(rect.x + rect.width <= self.width && rect.y + rect.height <= self.height);
-        out.clear();
-        let stride = self.width as usize * 4;
-        let start = rect.x as usize * 4;
-        let len = rect.width as usize * 4;
-        for row in rect.y..rect.y + rect.height {
-            let base = row as usize * stride + start;
-            if let Some(bytes) = self.pixels.get(base..base + len) {
-                out.extend_from_slice(bytes);
-            }
-        }
+        Blend::Opaque.copy_rect(self, rect, out);
     }
 
-    /// Like [`Frame::copy_rect`], with each pixel as [`brightness_to_alpha`] makes it, in one pass over the pixels rather than two.
+    /// Copies the rectangle with brightness as opacity.
     pub fn copy_rect_overlay(&self, rect: Rect, out: &mut Vec<u8>) {
-        debug_assert!(rect.x + rect.width <= self.width && rect.y + rect.height <= self.height);
-        let stride = self.width as usize * 4;
-        let start = rect.x as usize * 4;
-        let len = rect.width as usize * 4;
-        out.clear();
-        out.resize(len * rect.height as usize, 0);
-        for (row, target) in (rect.y as usize..).zip(out.chunks_exact_mut(len.max(1))) {
-            let base = row * stride + start;
-            let Some(bytes) = self.pixels.get(base..base + len) else {
-                continue;
-            };
-            for (from, to) in bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(target.as_chunks_mut::<4>().0)
-            {
-                *to = overlay_pixel(*from);
-            }
+        Blend::Overlay.copy_rect(self, rect, out);
+    }
+
+    /// Full rows and single rows are already packed for display.
+    pub(crate) fn contiguous(&self, rect: Rect) -> Option<&[u8]> {
+        if rect.width != self.width && rect.height != 1 {
+            return None;
         }
+        let start = (rect.y as usize * self.width as usize + rect.x as usize) * 4;
+        self.pixels
+            .get(start..start + rect.width as usize * rect.height as usize * 4)
     }
 
     fn offset(&self, x: u32, y: u32) -> usize {
         debug_assert!(x < self.width && y < self.height);
         (y as usize * self.width as usize + x as usize) * 4
+    }
+}
+
+/// How a layer joins those below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    /// Covers them, with black where it has nothing.
+    Opaque,
+    /// Brightness becomes opacity, so that black lets them through; see [`brightness_to_alpha`].
+    Overlay,
+}
+
+impl Blend {
+    /// Copies the rectangle as this layer shows it.
+    pub fn copy_rect(self, frame: &Frame, rect: Rect, out: &mut Vec<u8>) {
+        out.clear();
+        self.append_rect(frame, rect, out);
+    }
+
+    /// Appends the pixels directly after any headers and earlier rectangles.
+    pub(crate) fn append_rect(self, frame: &Frame, rect: Rect, out: &mut Vec<u8>) {
+        debug_assert!(rect.x + rect.width <= frame.width && rect.y + rect.height <= frame.height);
+        if self == Self::Opaque
+            && let Some(bytes) = frame.contiguous(rect)
+        {
+            out.extend_from_slice(bytes);
+            return;
+        }
+        let stride = frame.width as usize * 4;
+        let len = rect.width as usize * 4;
+        let size = len * rect.height as usize;
+        let rows = (rect.y..rect.y + rect.height).filter_map(|row| {
+            let base = row as usize * stride + rect.x as usize * 4;
+            frame.pixels.get(base..base + len)
+        });
+        match self {
+            Self::Opaque => {
+                out.reserve(size);
+                for bytes in rows {
+                    out.extend_from_slice(bytes);
+                }
+            }
+            Self::Overlay => {
+                let start = out.len();
+                out.resize(start + size, 0);
+                let Some(pixels) = out.get_mut(start..) else {
+                    return;
+                };
+                for (bytes, target) in rows.zip(pixels.chunks_exact_mut(len.max(1))) {
+                    // Fresh pixels are transparent. Skip runs of black without branching per pixel.
+                    let (src, rest) = bytes.as_chunks::<4>().0.as_chunks::<8>();
+                    let (dst, tail) = target.as_chunks_mut::<4>().0.as_chunks_mut::<8>();
+                    for (from, to) in src.iter().zip(dst) {
+                        if *from != [[0, 0, 0, 255]; 8] {
+                            *to = from.map(overlay_pixel);
+                        }
+                    }
+                    for (from, to) in rest.iter().zip(tail) {
+                        *to = overlay_pixel(*from);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -244,6 +305,40 @@ mod tests {
         frame.copy_rect_overlay(rect, &mut overlay);
         assert_eq!(overlay, copy);
         assert_eq!(overlay.len(), 16);
+
+        let mut packet = vec![1, 2, 3];
+        for rect in [
+            rect,
+            frame.bounds(),
+            Rect {
+                x: 0,
+                y: 1,
+                width: 3,
+                height: 1,
+            },
+        ] {
+            let start = packet.len();
+            Blend::Opaque.append_rect(&frame, rect, &mut packet);
+            frame.copy_rect(rect, &mut copy);
+            assert_eq!(&packet[start..], copy);
+            let start = packet.len();
+            Blend::Overlay.append_rect(&frame, rect, &mut packet);
+            brightness_to_alpha(&mut copy);
+            assert_eq!(&packet[start..], copy);
+        }
+        assert_eq!(&packet[..3], [1, 2, 3]);
+    }
+
+    #[test]
+    fn overlay_skips_black_blocks_and_keeps_both_partial_and_lit_blocks() {
+        let mut frame = Frame::new(27, 2);
+        frame.set(16, 0, [1, 2, 3]);
+        frame.set(25, 1, [255, 0, 128]);
+        let mut expected = frame.pixels().to_vec();
+        brightness_to_alpha(&mut expected);
+        let mut bytes = vec![255; expected.len()];
+        Blend::Overlay.copy_rect(&frame, frame.bounds(), &mut bytes);
+        assert_eq!(bytes, expected);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! How a draw that comes late catches up, the same on both targets.
 
-/// The most steps one draw takes, as [`Rdft`](super::Rdft) draws at most as many columns at once.
-const MAX_STEPS: usize = 4;
+use super::pacing::MAX_COLUMNS_PER_DRAW;
 
 /// Splits a draw of several columns, as after a stall, into one step a column, each with the audio of its own time: a spectrogram then gets columns that differ, rather than several drawn from the newest audio.
 ///
@@ -17,7 +16,7 @@ impl CatchUp {
     /// Plans `columns` columns of `period` seconds, at most four, from audio at `sample_rate`.
     pub fn new(columns: u32, period: f64, sample_rate: f32) -> Self {
         Self {
-            steps: (columns as usize).clamp(1, MAX_STEPS),
+            steps: columns.clamp(1, MAX_COLUMNS_PER_DRAW) as usize,
             period,
             period_samples: (f64::from(sample_rate) * period).round() as usize,
         }
@@ -68,7 +67,7 @@ mod tests {
     #[test]
     fn a_long_stall_takes_at_most_four_steps() {
         let plan = CatchUp::new(50, 0.02, 44_100.0);
-        assert_eq!(plan.steps(10_000).count(), MAX_STEPS);
+        assert_eq!(plan.steps(10_000).count(), MAX_COLUMNS_PER_DRAW as usize);
         assert_eq!(CatchUp::new(0, 0.02, 44_100.0).steps(10).count(), 1);
     }
 }

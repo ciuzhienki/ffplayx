@@ -1,6 +1,7 @@
 use super::*;
+use crate::viz::low_band::LowBand;
 use crate::viz::phosphor::FULL_GLOW;
-use crate::viz::spectrum::{Bands, LOG_MIN_HZ};
+use crate::viz::spectrum::{Analyzer, Bands, LOG_MIN_HZ, Scale};
 use std::f64::consts::TAU;
 
 const RATE: f32 = 44100.0;
@@ -64,7 +65,7 @@ fn a_steady_tone_glows_white_at_its_pitch_and_loudness_and_fades_after() {
         .find(|&(y, x)| brightness(&frame, x, y) > 160)
         .unwrap();
     // 1000 Hz is 5.6 of the 10.1 octaves from 20 Hz up to the 22 kHz of 1024 bins.
-    let top = 1024.0 * visual.analyzer.bin_hz(height, RATE);
+    let top = 1024.0 * visual.spectrum.high.bin_hz(height, RATE);
     let octaves = (1000.0f64 / 20.0).ln() / (top / 20.0).ln();
     assert!(
         (f64::from(x) / f64::from(width) - octaves).abs() < 0.01,
@@ -72,7 +73,7 @@ fn a_steady_tone_glows_white_at_its_pitch_and_loudness_and_fades_after() {
         octaves * f64::from(width)
     );
     // As high as its level, 7 dB below where FFplay turns white.
-    let level = visual.analyzer.analyze_fine(mono(&samples), height)[0]
+    let level = visual.spectrum.high.analyze_fine(mono(&samples), height)[0]
         .iter()
         .copied()
         .fold(0.0, f32::max);
@@ -218,7 +219,8 @@ fn low_frequencies_resolve_close_bass_tones_with_calibrated_levels_and_no_aliasi
         visual.draw(mono(&mix), Persistence::DEFAULT_PERIOD, &mut frame);
     }
 
-    let top_hz = f64::from(visual.analyzer.bins(height)) * visual.analyzer.bin_hz(height, RATE);
+    let top_hz =
+        f64::from(visual.spectrum.high.bins(height)) * visual.spectrum.high.bin_hz(height, RATE);
     let x_of = |hz: f64| {
         (((hz / LOG_MIN_HZ).ln() / (top_hz / LOG_MIN_HZ).ln()) * f64::from(width)).round() as u32
     };
@@ -243,13 +245,16 @@ fn low_frequencies_resolve_close_bass_tones_with_calibrated_levels_and_no_aliasi
     );
 
     // A steady tone on a short-window bin in the 250-500 Hz crossover matches the FFplay fine level to 0 dB (avoiding short-window scalloping loss between bins).
-    let bin_hz = visual.analyzer.bin_hz(height, RATE);
+    let bin_hz = visual.spectrum.high.bin_hz(height, RATE);
     let mid = tone(32.0 * bin_hz, 0.05, len);
-    let hi_peak = visual.analyzer.analyze_fine(mono(&mid), height)[0]
+    let hi_peak = visual.spectrum.high.analyze_fine(mono(&mid), height)[0]
         .iter()
         .copied()
         .fold(0.0, f32::max);
-    let low_peak = visual.low.analyze(mono(&mid), visual.analyzer.bins(height))[0]
+    let low_peak = visual
+        .spectrum
+        .low
+        .analyze(mono(&mid), visual.spectrum.high.bins(height))[0]
         .iter()
         .copied()
         .fold(0.0, f32::max);
@@ -261,15 +266,17 @@ fn low_frequencies_resolve_close_bass_tones_with_calibrated_levels_and_no_aliasi
     // A loud tone near the decimation rate (6200 Hz at 44.1 kHz / 7 = 6300 Hz) must not alias into 100 Hz.
     let alias_tone = tone(6200.0, 0.5, len);
     let leaked = visual
+        .spectrum
         .low
-        .analyze(mono(&alias_tone), visual.analyzer.bins(height))[0]
+        .analyze(mono(&alias_tone), visual.spectrum.high.bins(height))[0]
         .iter()
         .copied()
         .fold(0.0, f32::max);
     let reference = tone(100.0, 0.5, len);
     let true_peak = visual
+        .spectrum
         .low
-        .analyze(mono(&reference), visual.analyzer.bins(height))[0]
+        .analyze(mono(&reference), visual.spectrum.high.bins(height))[0]
         .iter()
         .copied()
         .fold(0.0, f32::max);
@@ -315,7 +322,7 @@ fn faded_glow_goes_out_and_dark_rows_are_left_alone() {
     for _ in 0..180 {
         visual.draw(
             mono(&silence),
-            MAX_PERIODS_PER_DRAW * Persistence::DEFAULT_PERIOD,
+            f64::from(crate::viz::pacing::MAX_COLUMNS_PER_DRAW) * Persistence::DEFAULT_PERIOD,
             &mut frame,
         );
     }
@@ -338,4 +345,33 @@ fn faded_glow_goes_out_and_dark_rows_are_left_alone() {
     visual.reset();
     visual.draw(mono(&silence), Persistence::DEFAULT_PERIOD, &mut frame);
     assert_eq!(frame.take_dirty(), [frame.bounds()]);
+}
+
+#[test]
+fn sparse_traces_upload_the_lit_runs_and_clear_them_after_fading() {
+    let mut screen = Phosphor::default();
+    let mut frame = Frame::new(641, 360);
+    screen.fit(641, 360);
+    screen.paint(&mut frame);
+    frame.take_dirty();
+    screen.deposit(0, 0, 1, 1, 2.0);
+    screen.deposit(1, 640, 355, 355, 2.0);
+    for lit in [true, false] {
+        if !lit {
+            screen.fade(20.0);
+        }
+        screen.paint(&mut frame);
+        let dirty = frame.take_dirty();
+        assert_eq!(dirty.len(), 2);
+        for (x, y) in [(0, 1), (640, 355)] {
+            assert!(dirty.iter().any(|r| r.x <= x
+                && x < r.x + r.width
+                && r.y == y
+                && r.width <= 32
+                && r.height == 1));
+            assert_eq!(brightness(&frame, x, y) > 0, lit);
+        }
+    }
+    screen.paint(&mut frame);
+    assert!(frame.take_dirty().is_empty());
 }

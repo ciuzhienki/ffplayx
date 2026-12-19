@@ -1,25 +1,6 @@
 //! The layers of visuals and how they step, the same for the desktop player and the page: each layer's size, restart, and what changed since it was shown; the table of layers; and, for each column that is due, the audio read once and the layers drawn from it, as after a stall step by step. What differs is left to each target: where the audio comes from, and how a changed layer reaches the screen.
 
-use super::{BarSlice, Cadence, CatchUp, Frame, LayerStats, Rect, Samples, Visualizer};
-
-/// How a layer joins those below it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Blend {
-    /// Covers them, with black where it has nothing.
-    Opaque,
-    /// Brightness becomes opacity, so that black lets them through; see [`brightness_to_alpha`](super::brightness_to_alpha).
-    Overlay,
-}
-
-impl Blend {
-    /// Copies `rect` of `frame` into `out` as a layer of this blend shows it, an overlay in one pass over the pixels.
-    pub fn copy_rect(self, frame: &Frame, rect: Rect, out: &mut Vec<u8>) {
-        match self {
-            Self::Opaque => frame.copy_rect(rect, out),
-            Self::Overlay => frame.copy_rect_overlay(rect, out),
-        }
-    }
-}
+use super::{BarSlice, Blend, Cadence, CatchUp, Frame, LayerStats, Rect, Samples, Visualizer};
 
 /// What changed in a layer since the target last showed it.
 #[derive(Debug, Default, PartialEq)]
@@ -47,6 +28,8 @@ pub struct Layer<T> {
     pub target: T,
     visualizer: Box<dyn Visualizer + Send>,
     size: (u32, u32),
+    /// Samples wanted by this layer for each step of the current draw.
+    window: usize,
     /// The pixels of a visual that draws them; empty for bars.
     pub frame: Frame,
     /// The lit bars of a visual that draws bars, as rectangles rather than pixels: a spectrum of hundreds of bars changes in as many places a frame, and a target that shows each place on its own is slowed by it.
@@ -66,6 +49,7 @@ impl<T> Layer<T> {
             draws_bars: visualizer.draws_bars(),
             visualizer,
             size: (0, 0),
+            window: 0,
             frame: Frame::default(),
             bars: Vec::new(),
             bars_changed: false,
@@ -141,10 +125,25 @@ impl<T> Layer<T> {
         if blend_changed && !clear && self.frame.width() > 0 && self.frame.height() > 0 {
             self.frame.mark(self.frame.bounds());
         }
+        // Consecutive spectrogram steps may repaint many of the same columns.
+        // Join touching spans before either backend copies the final pixels.
+        let mut rects = self.frame.take_dirty();
+        rects.dedup_by(|next, prev| {
+            if prev.y == next.y
+                && prev.height == next.height
+                && prev.x <= next.x + next.width
+                && next.x <= prev.x + prev.width
+            {
+                *prev = prev.union(*next);
+                true
+            } else {
+                false
+            }
+        });
         Update {
             clear,
             repaint: false,
-            rects: self.frame.take_dirty(),
+            rects,
         }
     }
 }
@@ -235,7 +234,7 @@ impl<T> Stage<T> {
         }
     }
 
-    /// Takes `elapsed` seconds on the beat, and, if a column is due, steps every layer by it. `read` fills the two buffers with the newest samples of each channel, as many as it is asked for, oldest first. Returns whether the layers stepped.
+    /// Takes `elapsed` seconds on the beat, and, if a column is due, steps every layer by it. `read` fills the two buffers with the newest samples of each channel, oldest first. Extra samples at the front are ignored, so a tap may return a whole power-of-two window. Returns whether the layers stepped.
     pub fn step(
         &mut self,
         elapsed: f64,
@@ -248,35 +247,37 @@ impl<T> Stage<T> {
         let Some(columns) = self.cadence.advance(elapsed) else {
             return false;
         };
-        let lens: Vec<usize> = self
-            .layers
-            .iter()
-            .map(|l| l.visualizer.window_len(l.size.0, l.size.1, sample_rate))
-            .collect();
-        let longest = lens.iter().copied().max().unwrap_or(0);
+        let mut longest = 0;
+        for layer in &mut self.layers {
+            layer.window = layer
+                .visualizer
+                .window_len(layer.size.0, layer.size.1, sample_rate);
+            longest = longest.max(layer.window);
+        }
         let plan = CatchUp::new(columns, self.cadence.period(), sample_rate);
-        let mut left = std::mem::take(&mut self.left);
-        let mut right = std::mem::take(&mut self.right);
-        read(plan.read_len(longest), &mut left, &mut right);
+        read(plan.read_len(longest), &mut self.left, &mut self.right);
+        let (left, right) = (&self.left, &self.right);
         for (end, advance) in plan.steps(left.len()) {
-            for (layer, &len) in self.layers.iter_mut().zip(&lens) {
-                let start = end.saturating_sub(len);
+            for layer in &mut self.layers {
+                let start = end.saturating_sub(layer.window);
                 let (Some(left), Some(right)) = (left.get(start..end), right.get(start..end))
                 else {
                     continue;
                 };
-                layer.draw(
-                    Samples {
-                        left,
-                        right,
-                        sample_rate,
-                    },
-                    advance,
-                );
+                let samples = Samples {
+                    left,
+                    right,
+                    sample_rate,
+                };
+                if end < self.left.len() && !layer.draws_bars {
+                    layer
+                        .visualizer
+                        .draw_intermediate(samples, advance, &mut layer.frame);
+                } else {
+                    layer.draw(samples, advance);
+                }
             }
         }
-        self.left = left;
-        self.right = right;
         true
     }
 

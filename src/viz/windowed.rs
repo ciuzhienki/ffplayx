@@ -91,8 +91,11 @@ impl<const N: usize> Windowed<N> {
             .unwrap_or_default();
         let pad = len.saturating_sub(tail.len());
         for (window, spectrum) in self.windows.iter().zip(&mut self.spectra) {
-            let samples = std::iter::repeat_n(0.0, pad).chain(tail.iter().copied());
-            for ((value, &weight), sample) in self.input.iter_mut().zip(window).zip(samples) {
+            let (zeros, input) = self.input.split_at_mut(pad);
+            zeros.fill(0.0);
+            for ((value, &weight), &sample) in
+                input.iter_mut().zip(window.iter().skip(pad)).zip(tail)
+            {
                 *value = sample * SAMPLE_SCALE * weight;
             }
             if let Some(rest) = self.input.get_mut(len..) {

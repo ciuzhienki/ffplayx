@@ -177,11 +177,10 @@ impl Player {
                     media.set_current_time(start);
                 }
                 #[cfg(feature = "desktop")]
-                if let Some(engine) = self.engine.peek().as_ref() {
-                    let snap = engine.snapshot();
-                    if snap.ready && !snap.paused && snap.position >= end {
-                        self.seek_to(start);
-                    }
+                if self.engine.peek().as_ref().is_some_and(|engine| {
+                    engine.read_snapshot(|s| s.ready && !s.paused && s.position >= end)
+                }) {
+                    self.seek_to(start);
                 }
             }
         });
@@ -344,9 +343,8 @@ impl Player {
         self.engine
             .peek()
             .as_ref()
-            .map(|e| (e.snapshot(), e))
-            .filter(|(s, e)| s.ready && e.caught_up(s))
-            .map_or_else(|| *self.position.peek(), |(s, _)| s.position)
+            .and_then(|e| e.read_snapshot(|s| (s.ready && e.caught_up(s)).then_some(s.position)))
+            .unwrap_or_else(|| *self.position.peek())
     }
 }
 

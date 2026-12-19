@@ -59,3 +59,41 @@ impl Default for Snapshot {
         }
     }
 }
+
+impl Snapshot {
+    /// A cue usually spans hundreds of decoding steps. Keep its storage until it disappears.
+    pub(super) fn show_cues<'a>(&mut self, cues: impl IntoIterator<Item = (usize, &'a str)>) {
+        let mut count = 0;
+        for (stream, text) in cues {
+            if let Some((index, line)) = self.active_cues.get_mut(count) {
+                *index = stream;
+                if line != text {
+                    text.clone_into(line);
+                }
+            } else {
+                self.active_cues.push((stream, text.to_owned()));
+            }
+            count += 1;
+        }
+        self.active_cues.truncate(count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_cues_keep_their_storage_and_ended_cues_leave() {
+        let mut snap = Snapshot::default();
+        snap.show_cues([(1, "first"), (2, "second")]);
+        let line = snap.active_cues[0].1.as_ptr();
+        snap.show_cues([(1, "first")]);
+        assert_eq!(snap.active_cues, [(1, "first".into())]);
+        assert_eq!(snap.active_cues[0].1.as_ptr(), line);
+        snap.show_cues([(3, "next")]);
+        assert_eq!(snap.active_cues, [(3, "next".into())]);
+        snap.show_cues([]);
+        assert!(snap.active_cues.is_empty());
+    }
+}

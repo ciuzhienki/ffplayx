@@ -1,7 +1,5 @@
 //! The floating playlist: the play queue, drag-to-reorder, delete mode, and playlist files.
 
-use std::collections::BTreeSet;
-
 use dioxus::prelude::*;
 
 use crate::bar::AddMenu;
@@ -47,10 +45,20 @@ struct Row {
 pub fn PlaylistPanel() -> Element {
     let mut player = use_context::<Player>();
     let mut scroll_window = use_signal(|| (0usize, 20usize));
-    let (count, missing, start, end, rows) = {
+    // Scrolling changes the visible rows without changing either of these collections.
+    let missing = use_memo(move || {
+        player
+            .playlist
+            .read()
+            .items()
+            .filter(|e| e.media == Media::Missing)
+            .count()
+    });
+    let picked = use_memo(move || player.picked_subtitles());
+    let missing = missing();
+    let (count, start, end, rows) = {
         let list = player.playlist.read();
         let count = list.len();
-        let missing = list.items().filter(|e| e.media == Media::Missing).count();
         let (start, end) = if count <= VIRTUAL_THRESHOLD {
             (0, count)
         } else {
@@ -60,7 +68,7 @@ pub fn PlaylistPanel() -> Element {
             (s, e)
         };
         let current = list.position();
-        let picked_subtitles = player.picked_subtitles();
+        let picked_subtitles = picked.read();
         // The entry that plays may have subtitles inside its file too.
         let current_subtitles = !player.subtitles.read().is_empty();
         let rows: Vec<Row> = list
@@ -80,7 +88,7 @@ pub fn PlaylistPanel() -> Element {
                     || has_subtitles(e, &picked_subtitles),
             })
             .collect();
-        (count, missing, start, end, rows)
+        (count, start, end, rows)
     };
     let virtualized = count > VIRTUAL_THRESHOLD;
     let top_spacer = start * ROW_HEIGHT;
@@ -88,7 +96,7 @@ pub fn PlaylistPanel() -> Element {
     let side = (player.side)();
     let menu = (player.menu)();
     // In delete mode, the ids chosen for removal.
-    let selection: Option<BTreeSet<u64>> = player.selection.read().clone();
+    let selection = player.selection.read();
     let deleting = selection.is_some();
 
     rsx! {
@@ -193,7 +201,7 @@ pub fn PlaylistPanel() -> Element {
                     }
                 }
             }
-            if let Some(chosen) = &selection {
+            if let Some(chosen) = selection.as_ref() {
                 DeleteBar { chosen: chosen.len(), total: count }
             }
             if missing > 0 {
