@@ -111,7 +111,7 @@ if ((rollback)); then
     shopt -s nullglob
     current=$(readlink current) || { echo "no current release" >&2; exit 1; }
     previous=""
-    for release in releases/*/; do
+    for release in releases/[0-9]*/; do
       release=${release%/}
       [[ $release < $current ]] && previous=$release
     done
@@ -124,27 +124,59 @@ if ((rollback)); then
 fi
 
 # The server names the release by its own clock, to the microsecond, so that the deploys of every machine sort by time, and two in one second do not share a directory.
+# Reserve a new directory before the transfer. A collision must never overwrite another upload.
 # shellcheck disable=SC2016 # Expanded on the server.
-names=$(remote 'mkdir -p releases; echo "$(date -u +%Y%m%d-%H%M%S.%6N) $(readlink current || true)"')
+names=$(remote '
+  mkdir -p releases
+  release=$(date -u +%Y%m%d-%H%M%S.%6N)
+  mkdir -m 755 -- "releases/.$release"
+  echo "$release $(readlink current || true)"')
 read -r release previous <<<"$names"
 [[ $release =~ ^[0-9]{8}-[0-9]{6}\.[0-9]{6}$ ]] ||
   fail "the server names the release '$release' (hint: its date needs %N, as that of GNU coreutils has)"
 previous=${previous##*/}
+[[ $previous =~ ^[0-9]{8}-[0-9]{6}\.[0-9]{6}$ ]] || previous=
 log I "upload $release"
 # The service and the web server run as other users, so the files are readable by all. rsync takes a file of the same size and modification time as unchanged, and the time to the nanosecond (rsync 3.1.3 or later on both ends) tells a file rebuilt within the second of the release before.
-rsync -az --modify-window=-1 --delete --chmod=go+rX,go-w -e "$SSH" ${previous:+--link-dest="../$previous"} \
-  "${uploads[@]}" "$host:$path/releases/$release/"
+# Start the receiver in the reserved directory. Only a completed upload enters the list of releases.
+printf -v receiver 'cd -- %q && exec rsync' "$path/releases/.$release"
+if ! rsync -az --modify-window=-1 --chmod=go+rX,go-w -e "$SSH" --rsync-path="$receiver" ${previous:+--link-dest="../$previous"} \
+  "${uploads[@]}" "$host:."; then
+  # shellcheck disable=SC2016 # Expanded on the server.
+  remote 'rm -rf -- "releases/.$1"' "$release" || true
+  fail "upload of $release failed"
+fi
 
-# Switches current, and removes the oldest releases but never the new current one: the names sort by time, unless an earlier deploy named them in another time zone.
+# Some receivers copy even with --link-dest. Check only single-link files and never follow a link in the old path.
+# Make the link separately so a filesystem that cannot link still has the uploaded file.
+# Then switch current and remove the oldest releases, keeping the new one.
 # shellcheck disable=SC2016 # Expanded on the server.
 remote '
   shopt -s nullglob
+  if [[ -n $4 && -d releases/$4 && ! -L releases/$4 ]]; then
+    (
+      cd -P "releases/.$1"
+      base=${PWD%/*}/$4
+      while IFS= read -r -d "" file; do
+        old=$base/${file#./}
+        [[ -f $old && ! $old -nt $file && ! $file -nt $old ]] || continue
+        [[ $(realpath -e -- "$old") == "$old" ]] || continue
+        attributes=$(stat -c "%f %u %g %s %y" -- "$old") || continue
+        [[ $(stat -c "%f %u %g %s %y" -- "$file") == "$attributes" ]] || continue
+        cmp -s -- "$old" "$file" || continue
+        if ln -- "$old" "../.$1.link" 2>/dev/null; then
+          mv -T "../.$1.link" "$file"
+        fi
+      done < <(find . -type f -links 1 -print0)
+    )
+  fi
+  mv -T "releases/.$1" "releases/$1"
   ln -sfn "releases/$1" current.tmp && mv -T current.tmp current
   echo "current -> releases/$1"
-  releases=(releases/*/)
+  releases=(releases/[0-9]*/)
   old=$((${#releases[@]} - $2))
   for ((i = 0; i < old; i++)); do
     [[ ${releases[i]%/} == "releases/$1" ]] || rm -rf "${releases[i]}"
   done
-  [[ -z $3 ]] || (cd current && eval "$3")' "$release" "$keep" "$restart"
+  [[ -z $3 ]] || (cd current && eval "$3")' "$release" "$keep" "$restart" "$previous"
 log I "$release: completed"

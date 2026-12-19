@@ -27,7 +27,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/passed.yml
 
-  # The tree of files of the run, and, but for a push, a run of this repository that passed check on the same tree, which scripts/ci-tree finds, so that a pull request or a run started by hand on files that passed does not check them again. A push always checks, as it builds the web app that a tag publishes. A job of its own, as the container of check has no `gh`, and a skipped check sets up no container.
+  # Pushes always build the web app. Other runs can reuse checks on the same tree after verifying the commit history and tags.
   tree:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -39,10 +39,18 @@ jobs:
       passed: ${{ steps.tree.outputs.passed }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - id: tree
-        run: scripts/ci-tree ${{ github.event_name == 'push' && '-m' || '' }} >>"$GITHUB_OUTPUT"
+        run: scripts/ci-tree -r ${{ github.event_name == 'push' && '-m' || '' }} >>"$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: jdx/mise-action@v5
+        if: steps.tree.outputs.passed != ''
+        with:
+          install_args: gitleaks github:convco/convco
+      - if: steps.tree.outputs.passed != ''
+        run: mise run verify:history
 
   check:
     needs: [passed, tree]

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# TEMPLATE MANAGED
+# Checks the files that scripts/ls-files lists with trivy, which downloads its database of vulnerabilities, so the check group runs it and no hook does: the dependencies that the lock files name, such as Cargo.lock, uv.lock, or package-lock.json, for known vulnerabilities, and configurations such as a Dockerfile or OpenTofu code for misconfigurations. Only a finding of the severities given fails, and only a vulnerability that a release fixes, since nothing else can be done about one. The project accepts a finding by its ID in .trivyignore, with the reason in a comment, and gives trivy other settings in trivy.yaml, both in the root; gitleaks looks for secrets instead.
+#
+# usage: check/trivy [<severities>]
+#   severities  comma-separated, from UNKNOWN, LOW, MEDIUM, HIGH, and CRITICAL (default: HIGH,CRITICAL)
+set -euo pipefail
+
+SCRIPTS=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(git -C "$SCRIPTS" rev-parse --show-toplevel)
+LOG=$SCRIPTS/log
+log() { "$LOG" "$1" check/trivy "$2"; }
+cd "$ROOT"
+
+fail() {
+  log E "$1"
+  exit 1
+}
+# Prints the header's lines from "usage:" to the next bare "#" or code line.
+usage() {
+  sed -En '/^# usage:/,/^(#|[^#].*)$/{/^# /p}' "$0" | sed 's/^# \?//' >&2
+  exit 1
+}
+
+(($# <= 1)) || usage
+[[ ${1:-} != -* ]] || usage
+severity=${1:-HIGH,CRITICAL}
+command -v trivy >/dev/null || fail "trivy not found (hint: mise install)"
+
+# trivy walks a whole directory, so it gets a copy of the listed files alone, without the ignored ones and those of vendor/.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+"$SCRIPTS/ls-files" | tar --null -T - -cf - | tar -xf - -C "$tmp"
+
+# From the root, where trivy finds .trivyignore and trivy.yaml. A finding exits with 2, any other error with 1.
+status=0
+trivy fs --quiet --scanners vuln,misconfig --severity "$severity" --ignore-unfixed --exit-code 2 "$tmp" || status=$?
+case $status in
+0) ;;
+2) fail "trivy found a vulnerability or a misconfiguration of $severity (hint: update the dependency or fix the configuration, or accept the finding by its ID in .trivyignore, with the reason)" ;;
+*) fail "trivy failed (hint: check the network, which its database comes from)" ;;
+esac

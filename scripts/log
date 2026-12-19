@@ -13,7 +13,7 @@
 #
 # LOG_LEVEL, which the programs of the project read too, gives the least level that a line needs to print: error, warn, info, the default, trace, or off; any other value prints as info does.
 #
-# `log elapsed` prints the wall-clock time since a start and the CPU time of a process and of its descendants, those that ended included, as "wall=12.4s cpu=8.1s". Linux keeps the time of the children that each process reaped in /proc; the ps of BSD and macOS adds it with -S, which that of Linux ignores, to the second.
+# `log elapsed` prints the wall-clock time since a start and the CPU time of a process and of its descendants, those that ended included, as "wall=12.4s cpu=8.1s", with cpu=unknown when the system denies access to the process list. Linux keeps the time of the children that each process reaped in /proc; the ps of BSD and macOS adds it with -S, which that of Linux ignores, to the second.
 #
 # usage: [LOG_LEVEL=<level>] log <level> <operation> <outcome>
 #        [LOG_LEVEL=<level>] log timed [-w <seconds>] [-t <seconds>] [-h <hint>] <operation> <command> [<argument>...]
@@ -52,6 +52,10 @@ tree() {
 # Ends a process and the processes that it started, all of them listed before any ends.
 end_tree() {
   local pids
+  if [[ ${groups:-0} == 1 ]]; then
+    kill -- "-$1" 2>/dev/null || true
+    return
+  fi
   pids=$(tree "$1")
   # shellcheck disable=SC2086 # One argument for each process.
   [[ -z $pids ]] || kill $pids 2>/dev/null || true
@@ -61,7 +65,11 @@ end_tree() {
 elapsed() {
   local now pids pid cpu
   now=${EPOCHREALTIME:-$(date +%s)}
-  pids=$(tree "$2")
+  # A restricted environment may deny both ps and /proc. Do not turn a successful command into a failure.
+  if ! pids=$(tree "$2" 2>/dev/null) && kill -0 "$2" 2>/dev/null; then
+    awk -v now="${now/,/.}" -v start="${1/,/.}" 'BEGIN { printf "wall=%.1fs cpu=unknown\n", now - start }'
+    return
+  fi
   if [[ -z $pids ]]; then
     line E elapsed "no process $2"
     return 1
@@ -79,7 +87,7 @@ elapsed() {
 
 # Runs a command as an operation. It exits the script, so that its trap sees its variables.
 timed() {
-  local option OPTIND=1
+  local option OPTIND=1 groups=0
   warn='' timeout='' hint=''
   while getopts w:t:h: option; do
     case $option in
@@ -97,6 +105,11 @@ timed() {
   start=${EPOCHREALTIME:-$(date +%s)}
   marker=$(mktemp)
   helpers=()
+  # Without a process list, put each job in a group of its own so the timeout can still end its descendants.
+  if ! ps -A -o pid= -o ppid= >/dev/null 2>&1; then
+    set -m
+    groups=1
+  fi
   trap 'for helper in "${helpers[@]}"; do end_tree "$helper"; done; rm -f "$marker"' EXIT
   "$@" &
   pid=$!

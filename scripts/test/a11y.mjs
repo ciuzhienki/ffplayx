@@ -3,7 +3,7 @@
 // The WCAG checks of test/a11y, and `accessibilityChecker` for a browser test of the project to run in each state of its page. `axe-core` looks at the page as it shows, run from DevTools, to which the content security policy of the page does not apply.
 //
 // usage: test/a11y.mjs <chromium> <axe.min.js> <platform> <profile> <path>...
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { dioxusDir } from "../dioxus-dir.mjs";
 
 // WCAG 2.0, 2.1, and 2.2 at levels A and AA.
 const TAGS = [
@@ -63,35 +64,6 @@ const TYPES = {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-// Returns the folder that `dx build` writes the bundle of the app in, for the profile: `dx` names it after the bin target that it builds, in the target directory of Cargo, as scripts/deploy/dioxus finds it.
-function bundleDir(profile) {
-	const metadata = JSON.parse(
-		execFileSync(
-			"cargo",
-			[
-				"metadata",
-				"--no-deps",
-				"--offline",
-				"--quiet",
-				"--format-version",
-				"1",
-			],
-			{
-				encoding: "utf8",
-			},
-		),
-	);
-	const manifest = resolve("Cargo.toml");
-	const pkg =
-		metadata.packages.find((p) => p.manifest_path === manifest) ??
-		metadata.packages[0];
-	const bins = pkg.targets
-		.filter((t) => t.kind.includes("bin"))
-		.map((t) => t.name);
-	const app = pkg.default_run ?? (bins.length === 1 ? bins[0] : pkg.name);
-	return join(metadata.target_directory, "dx", app, profile, "web");
-}
-
 // Serves `root` on a free port of the loopback, with index.html for any path that is no file.
 async function serveFiles(root) {
 	const server = createServer((request, response) => {
@@ -130,15 +102,74 @@ async function runServer(dir) {
 		stdio: "inherit",
 	});
 	const url = `http://127.0.0.1:${port}/`;
-	for (let i = 0; i < 300; i++) {
+	let failure;
+	child.once("error", (err) => {
+		failure = err;
+	});
+	const deadline = Date.now() + 30000;
+	while (Date.now() < deadline) {
 		try {
-			if ((await fetch(url)).ok) return { url, stop: () => child.kill() };
+			if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok)
+				return { url, stop: () => child.kill() };
 		} catch {}
-		if (child.exitCode !== null) break;
+		if (failure || child.exitCode !== null || child.signalCode !== null) break;
 		await sleep(100);
 	}
 	child.kill();
+	if (failure) throw failure;
 	throw new Error(`the server of ${dir} does not answer at ${url}`);
+}
+
+// DevTools may close during navigation or stop replying. Settle every outstanding call in either case.
+class DevToolsError extends Error {}
+
+export async function connectDevTools(ws, timeout = 30000) {
+	const pending = new Map();
+	let closed;
+	let nextId = 1;
+	function fail(reason) {
+		closed ??= new DevToolsError(reason);
+		for (const { reject } of pending.values()) reject(closed);
+	}
+	function request(id, method, start) {
+		if (closed) return Promise.reject(closed);
+		const timer = setTimeout(
+			() => fail(`DevTools timed out on ${method}`),
+			timeout,
+		);
+		return new Promise((resolve, reject) => {
+			pending.set(id, { resolve, reject });
+			start();
+		}).finally(() => {
+			clearTimeout(timer);
+			pending.delete(id);
+		});
+	}
+	ws.addEventListener("close", () => fail("DevTools closed"));
+	ws.addEventListener("error", () => fail("DevTools connection failed"));
+	ws.addEventListener("message", ({ data }) => {
+		let message;
+		try {
+			message = JSON.parse(data);
+		} catch {
+			fail("DevTools sent invalid JSON");
+			return;
+		}
+		const call = pending.get(message.id);
+		if (message.error) call?.reject(new Error(message.error.message));
+		else call?.resolve(message.result);
+	});
+	await request(0, "open", () => {
+		ws.addEventListener("open", () => pending.get(0)?.resolve(), {
+			once: true,
+		});
+	});
+	return (method, params = {}) => {
+		const id = nextId++;
+		return request(id, method, () =>
+			ws.send(JSON.stringify({ id, method, params })),
+		);
+	};
 }
 
 // Starts headless Chromium on a free DevTools port, without the network, and connects to its page.
@@ -159,48 +190,69 @@ async function openBrowser(chromium) {
 			"--remote-debugging-port=0",
 			"about:blank",
 		],
-		{ stdio: "ignore" },
+		{ stdio: ["ignore", "ignore", "pipe"] },
 	);
-	// Chromium writes to its profile as it quits, so the profile goes once it has quit, or after a few seconds in which it did not.
-	const exited = new Promise((done) => child.once("exit", done));
-	const stop = async () => {
-		child.kill();
-		await Promise.race([exited, sleep(5000)]);
-		rmSync(profile, { recursive: true, force: true });
-	};
-	const portFile = join(profile, "DevToolsActivePort");
-	for (let i = 0; i < 200 && !existsSync(portFile); i++) await sleep(50);
-	if (!existsSync(portFile)) {
-		await stop();
-		throw new Error(`${chromium} does not open DevTools`);
-	}
-	const port = readFileSync(portFile, "utf8").split("\n")[0];
-	const targets = await (
-		await fetch(`http://127.0.0.1:${port}/json/list`)
-	).json();
-	const ws = new WebSocket(
-		targets.find((t) => t.type === "page").webSocketDebuggerUrl,
-	);
-	await new Promise((done) =>
-		ws.addEventListener("open", done, { once: true }),
-	);
-	let nextId = 1;
-	const pending = new Map();
-	ws.addEventListener("message", (event) => {
-		const message = JSON.parse(event.data);
-		pending.get(message.id)?.(message);
-		pending.delete(message.id);
+	// Keep the end of the browser log for startup failures, even on a noisy runner.
+	let stderr = "";
+	child.stderr.setEncoding("utf8").on("data", (chunk) => {
+		stderr = (stderr + chunk).slice(-4096);
 	});
-	const send = (method, params = {}) =>
-		new Promise((done, failed) => {
-			const id = nextId++;
-			pending.set(id, (m) =>
-				m.error
-					? failed(new Error(`${method}: ${m.error.message}`))
-					: done(m.result),
-			);
-			ws.send(JSON.stringify({ id, method, params }));
+	let failure;
+	let ws;
+	const exited = new Promise((done) => {
+		child.once("error", (err) => {
+			failure = err;
+			done();
 		});
+		child.once("exit", done);
+	});
+	const stop = async () => {
+		ws?.close();
+		child.kill();
+		let timer;
+		await Promise.race([
+			exited,
+			new Promise((done) => {
+				timer = setTimeout(done, 5000);
+			}),
+		]);
+		clearTimeout(timer);
+		if (child.exitCode === null && child.signalCode === null && !failure) {
+			child.kill("SIGKILL");
+			await exited;
+		}
+		rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+	};
+	let send;
+	try {
+		const portFile = join(profile, "DevToolsActivePort");
+		// The first launch can overlap a full-stack build. Wait for the complete port line, as Chromium creates the file before writing to it.
+		const deadline = Date.now() + 30000;
+		let port;
+		for (;;) {
+			if (failure) throw failure;
+			const exit = child.signalCode ?? child.exitCode;
+			if (exit !== null)
+				throw new Error(`${chromium} exited (${exit}) before opening DevTools`);
+			if (existsSync(portFile))
+				port = readFileSync(portFile, "utf8").match(/^(\d+)\r?\n/)?.[1];
+			if (port) break;
+			if (Date.now() >= deadline)
+				throw new Error(`${chromium} did not open DevTools within 30s`);
+			await sleep(50);
+		}
+		const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+			signal: AbortSignal.timeout(10000),
+		});
+		const page = (await response.json()).find((t) => t.type === "page");
+		if (!page?.webSocketDebuggerUrl) throw new Error("DevTools has no page");
+		ws = new WebSocket(page.webSocketDebuggerUrl);
+		send = await connectDevTools(ws);
+	} catch (err) {
+		await stop();
+		if (stderr.trim()) console.error(stderr.trim());
+		throw err;
+	}
 	const evaluate = async (expression) => {
 		const { result, exceptionDetails } = await send("Runtime.evaluate", {
 			expression,
@@ -216,15 +268,12 @@ async function openBrowser(chromium) {
 	return {
 		send,
 		evaluate,
-		stop: () => {
-			ws.close();
-			return stop();
-		},
+		stop,
 	};
 }
 
 async function main([chromium, axePath, platform, profile, ...paths]) {
-	const dir = bundleDir(profile);
+	const dir = join(dioxusDir(), profile, "web");
 	const site =
 		platform === "fullstack"
 			? await runServer(dir)
@@ -252,14 +301,17 @@ async function main([chromium, axePath, platform, profile, ...paths]) {
 			await evaluate("window.a11yLeft = true");
 			await send("Page.navigate", { url });
 			const ready = `!window.a11yLeft && document.readyState === "complete" && !!document.querySelector("#main")?.hasChildNodes()`;
-			for (
-				let i = 0;
-				i < 600 && !(await evaluate(ready).catch(() => false));
-				i++
-			)
-				await sleep(100);
-			if (!(await evaluate(ready).catch(() => false)))
-				throw new Error(`${url} shows nothing in #main`);
+			const isReady = async () => {
+				try {
+					return await evaluate(ready);
+				} catch (err) {
+					// A navigation can replace the execution context while the socket stays open.
+					if (err instanceof DevToolsError) throw err;
+					return false;
+				}
+			};
+			for (let i = 0; i < 600 && !(await isReady()); i++) await sleep(100);
+			if (!(await isReady())) throw new Error(`${url} shows nothing in #main`);
 			for (const view of VIEWS) {
 				for (const scheme of SCHEMES) {
 					await send("Emulation.setDeviceMetricsOverride", {

@@ -13,6 +13,8 @@ rumdl = "latest"
 shellcheck = "latest"
 shfmt = "latest"
 taplo = "latest"
+# The vulnerabilities of the dependencies and the misconfigurations, which check:trivy looks for.
+trivy = "latest"
 # The Python tools, `copier` among them, install through `uv`, which mise installs first.
 uv = "latest"
 vale = "latest"
@@ -119,6 +121,10 @@ run = "scripts/ls-files | xargs -0 -r scripts/lint/vale"
 [tasks.check]
 depends = ["check:*"]
 
+# A merge or an amended message can change the history without changing a file.
+[tasks."verify:history"]
+depends = ["check:history", "check:secrets", "check:version"]
+
 [tasks."check:history"]
 description = "Fail in a shallow clone, whose history check:version and check:secrets read only in part"
 run = "[[ $(git rev-parse --is-shallow-repository) == false ]] || { scripts/log E check:history 'the clone is shallow (hint: fetch the whole history, such as with fetch-depth: 0 of actions/checkout)'; exit 1; }"
@@ -130,9 +136,17 @@ run = "gitleaks git --redact --no-banner --log-level warn"
 description = "Check that the files the template manages are unchanged"
 run = "scripts/check/template"
 
+[tasks."check:trivy"]
+description = "Check the dependencies of the lock files for vulnerabilities that a release fixes, and the configurations for misconfigurations, of the severities of vars.trivy_severity, with trivy, which downloads its database"
+run = "scripts/check/trivy '{{ vars.trivy_severity }}'"
+
 [tasks."check:version"]
 description = "Check that every manifest has the version of the last release"
 run = "scripts/check/version"
+
+[vars]
+# The severities of the findings that check:trivy fails on, separated by commas; a [vars] table in mise.toml replaces them.
+trivy_severity = "HIGH,CRITICAL"
 
 # Release
 [tasks.bump]

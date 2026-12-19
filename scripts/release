@@ -32,9 +32,15 @@ bump) mode=bump ;;
 esac
 (($# <= 1)) || fail "usage: release [bump]"
 start=${EPOCHREALTIME:-$(date +%s)}
-[[ $(git symbolic-ref -q --short HEAD || true) == main ]] || fail "not on main (hint: git switch main)"
-# ci checks the files not yet added too, so the tree holds only what HEAD holds.
-[[ -z $(git status --porcelain) ]] || fail "uncommitted or untracked files (hint: commit or remove them first)"
+sha=$(git rev-parse --verify HEAD)
+check_head() {
+  [[ $(git symbolic-ref -q --short HEAD || true) == main ]] || fail "not on main (hint: git switch main)"
+  [[ $(git rev-parse HEAD) == "$sha" ]] || fail "HEAD changed during release (hint: run it again)"
+  local changes
+  changes=$(git status --porcelain) || fail "cannot check the working tree"
+  [[ -z $changes ]] || fail "uncommitted or untracked files (hint: commit or remove them first)"
+}
+check_head
 released=0
 git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 && released=1
 if [[ -f upstream.env ]]; then
@@ -75,7 +81,7 @@ if [[ $mode == bump ]]; then
   git add -u
   # The version goes into the last commit, even one that a remote has, which the push then replaces: a commit that only sets a version says nothing that the tag does not.
   push="git push"
-  [[ -z $(git for-each-ref --contains HEAD refs/remotes) ]] || push="git push --force-with-lease, as a remote has the commit that it replaces,"
+  [[ -z $(git for-each-ref --contains "$sha" refs/remotes) ]] || push="git push --force-with-lease, as a remote has the commit that it replaces,"
   git commit -q --amend --no-edit
   trap - EXIT
   log I "$tag: committed in \"$(git log -1 --format=%s)\" ($("$DIR/log" elapsed "$start" $$)) (hint: $push, then mise run release, which waits for CI on $(git rev-parse --short HEAD) and tags it)"
@@ -91,20 +97,21 @@ if ((released)); then
   done
 fi
 
-# What CI made of the commit on GitHub, in the runs of ci.yml for a push to a branch; a run for a tag already publishes. Prints none, running, success, or failure; fails where GitHub cannot be asked.
+# What CI made of the commit on GitHub, in the runs of ci.yml for a push to main; a run for a tag already publishes. Prints none, running, success, or failure; fails where GitHub cannot be asked.
 ci_state() {
-  gh run list --commit "$(git rev-parse HEAD)" --workflow ci.yml --json event,headBranch,status,conclusion --jq '
-      [.[] | select(.event == "push" and (.headBranch | startswith("v") | not))]
+  gh run list --commit "$sha" --workflow ci.yml --json event,headBranch,status,conclusion --jq '
+      [.[] | select(.event == "push" and .headBranch == "main")]
       | if length == 0 then "none"
         elif any(.status != "completed") then "running"
         elif all(.conclusion == "success") then "success"
         else "failure" end' 2>/dev/null
 }
-commit=$(git rev-parse --short HEAD)
+commit=$(git rev-parse --short "$sha")
 if [[ ! -f .github/workflows/ci.yml ]]; then
   # Without CI on GitHub, the one run of ci for the files is this one, or the last that passed on them, which leaves their tree in .git/ci-passed.
-  if [[ $(cat "$(git rev-parse --git-path ci-passed)" 2>/dev/null) == "$(git rev-parse 'HEAD^{tree}')" ]]; then
-    log I "mise run ci passed on the files of $commit already, so it does not run again"
+  if [[ $(cat "$(git rev-parse --git-path ci-passed)" 2>/dev/null) == "$(git rev-parse "$sha^{tree}")" ]]; then
+    log I "the files of $commit passed ci already, checking the history"
+    mise run verify:history || fail "the history of $commit fails its checks"
   else
     mise run ci || fail "mise run ci fails (hint: fix the checks, then commit and run it again)"
   fi
@@ -120,7 +127,7 @@ else
     case $state in
     running) pending=1 ;;
     # A run starts a few seconds after the push, so give one a minute where a remote has the commit.
-    none) [[ -n $(git for-each-ref --contains HEAD refs/remotes) ]] && ((SECONDS - begin < 60)) && pending=1 ;;
+    none) [[ -n $(git for-each-ref --contains "$sha" refs/remotes) ]] && ((SECONDS - begin < 60)) && pending=1 ;;
     esac
     ((pending && SECONDS - begin < limit)) || break
     ((told)) || log I "waiting for CI on $commit, which is $state (hint: RELEASE_WAIT=0 does not wait)"
@@ -136,7 +143,8 @@ else
   esac
   log I "CI passed on $commit on GitHub, which runs the same mise run ci, so it does not run here"
 fi
-git tag -a "$tag" -m "$tag"
+check_head
+git tag -a "$tag" "$sha" -m "$tag"
 # The description of the repository on GitHub, as README.md says it, which scripts/description reads; a remote elsewhere, or a gh that cannot change it, leaves it as it is.
 if [[ $(git remote get-url origin 2>/dev/null) == *github.com[:/]* ]] && command -v gh >/dev/null &&
   about=$("$DIR/description" --print 2>/dev/null) && [[ -n $about ]] &&

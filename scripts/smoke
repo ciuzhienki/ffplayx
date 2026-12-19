@@ -6,7 +6,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LOG=$ROOT/scripts/log
-PUBLIC=${PUBLIC:-$ROOT/target/dx/ffplayx/release/web/public}
+PUBLIC=${PUBLIC:-$(cd "$ROOT" && node scripts/dioxus-dir.mjs)/release/web/public}
 HTTP_PORT=${HTTP_PORT:-8765}
 CDP_PORT=${CDP_PORT:-9333}
 CHROME=${CHROME:-$(command -v chromium-browser || command -v chromium || command -v google-chrome || true)}

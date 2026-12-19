@@ -1,3 +1,5 @@
+# region TEMPLATE MANAGED
+# endregion
 [application]
 name = "ffplayx"
 

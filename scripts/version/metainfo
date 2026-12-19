@@ -30,7 +30,7 @@ current() {
 }
 
 (($# <= 1)) || usage
-mapfile -t files < <(git ls-files '*.metainfo.xml')
+mapfile -d '' -t files < <(LS_FILES='' scripts/ls-files '*.metainfo.xml')
 ((${#files[@]})) || exit 0
 if ((! $#)); then
   # One version, or each of those that the files differ in, and none for a file without a release, which check/version reports.

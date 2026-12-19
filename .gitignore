@@ -1,5 +1,5 @@
 # region TEMPLATE MANAGED
-# Only what the scripts of the project generate, local tool overrides, and secrets. The files of the system, an IDE, or a tool for large language models, such as .claude/, go in .git/info/exclude.
+# Only what the scripts of the project generate, local tool overrides, private project notes, and secrets. The files of the system, an IDE, or a tool for large language models, such as .claude/, go in .git/info/exclude.
 .env
 .env.*
 !.env.example
@@ -10,6 +10,7 @@ secrets/
 mise.local.toml
 mise.*.local.toml
 /.rumdl_cache/
+/.agent-memory/
 
 /build/
 /checkpoints/

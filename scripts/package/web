@@ -13,7 +13,7 @@ cd "$ROOT"
   log E "takes no arguments (usage: package/web)"
   exit 1
 }
-bundle=target/dx/ffplayx/release/web/public
+bundle=$(node scripts/dioxus-dir.mjs)/release/web/public
 [[ -f $bundle/index.html ]] || {
   log E "no release bundle in $bundle (hint: mise run build:dioxus)"
   exit 1

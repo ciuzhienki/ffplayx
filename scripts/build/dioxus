@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# Runs a dx build after removing target/dx/, in the target directory of Cargo, when .browserslistrc has changed since the last build. dx names the output of a stylesheet after its content and keeps an output that exists, so a stylesheet that did not change would keep what it was built into for the browsers of before.
+# Runs a dx build after clearing the output of this workspace when .browserslistrc has changed since the last build. dx names the output of a stylesheet after its content and keeps an output that exists, so a stylesheet that did not change would keep what it was built into for the browsers of before.
 #
 # usage: build/dioxus <command>...
 set -euo pipefail
@@ -20,8 +20,7 @@ usage() {
 }
 
 (($#)) || usage
-# dx writes in the target directory of Cargo, which CARGO_TARGET_DIR or a workspace moves.
-dx=$(cargo metadata --no-deps --offline --quiet --format-version 1 | jq -er .target_directory)/dx
+dx=$(node scripts/dioxus-dir.mjs --workspace)
 # The browsers of the last build, kept beside its output; none without .browserslistrc, which dx then replaces with the query `defaults`.
 stamp=$dx/.browserslistrc
 browsers=$(cat .browserslistrc 2>/dev/null || true)

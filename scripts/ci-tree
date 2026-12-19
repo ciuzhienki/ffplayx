@@ -1,25 +1,31 @@
 #!/usr/bin/env bash
 # TEMPLATE MANAGED
-# For the workflows of GitHub Actions, so that each tree of files passes a job once: prints tree=<the tree of HEAD>, file=<a file that holds it>, which a job uploads as the artifact <mark>-<tree> once it passes, and passed=<the ID of the newest run that uploaded that artifact>, or passed= without one, for GITHUB_OUTPUT. The job check of ci.yml uploads ci-passed-<tree> once `mise run ci` passes, and runs no other step where a run passed already, as a pull request does before its merge, main before the run of the schedule, or a branch that the Update workflow proposes before its merge; in a packaging project, the job mark of packages.yml uploads packages-passed-<tree> once every package of a release of the upstream project built, and a push to main takes the packages of a run that passed whole, with -s, rather than build them again. Only a run on a branch of this repository counts: a fork runs a workflow of its own, which could upload any artifact. An expired artifact counts for nothing, and so does one that GitHub cannot be asked for, which only runs the job again.
+# For the workflows of GitHub Actions, so that each tree of files passes a job once: prints tree=<the tree of HEAD, or the commit for ci-passed without -r>, file=<a file that holds it>, which a job uploads as the artifact <mark>-<tree> once it passes, and passed=<the ID of the newest run that uploaded that artifact>, or passed= without one, for GITHUB_OUTPUT. The job check of ci.yml uploads ci-passed-<tree> once `mise run ci` passes, and with -r checks only the history where a run passed already, as a pull request does before its merge, main before the run of the schedule, or a branch that the Update workflow proposes before its merge; in a packaging project, the job mark of packages.yml uploads packages-passed-<tree> once every package of a release of the upstream project built, and a push to main takes the packages of a run that passed whole, with -s, rather than build them again. Only a run on a branch of this repository counts: a fork runs a workflow of its own, which could upload any artifact. An expired artifact counts for nothing, and so does one that GitHub cannot be asked for, which only runs the job again.
 #
-# usage: ci-tree [-m] [-s] [mark], in GitHub Actions, with GH_TOKEN, which may read the artifacts and runs of the repository, and RUNNER_TEMP, where the file goes
+# usage: ci-tree [-m] [-r] [-s] [mark], in GitHub Actions, with GH_TOKEN, which may read the artifacts and runs of the repository, and RUNNER_TEMP, where the file goes
 #   -m    only print the tree and the file, for the job that uploads the artifact, without asking GitHub
+#   -r    reuse checks of files across commits when the caller runs verify:history on a hit
 #   -s    take only a run that finished with success, every job of it, as one whose later jobs test what the marked job built
 #   mark  the name of the artifact before the tree (default: ci-passed)
 set -euo pipefail
 
 # The script that prints a line in the format of the logs, found before any cd.
 LOG=$(cd "$(dirname "$0")" && pwd)/log
-ask=1 whole=0
-while [[ ${1:-} == -[ms] ]]; do
+ask=1 whole=0 recheck=0
+while [[ ${1:-} == -[mrs] ]]; do
   case $1 in
   -m) ask=0 ;;
+  -r) recheck=1 ;;
   -s) whole=1 ;;
   esac
   shift
 done
 mark=${1:-ci-passed}
 tree=$(git rev-parse 'HEAD^{tree}')
+# Older project-owned workflows skip every check on a hit. Limit those marks to the commit.
+if [[ $mark == ci-passed && $recheck == 0 ]]; then
+  tree=$(git rev-parse HEAD)
+fi
 echo "tree=$tree"
 file=$RUNNER_TEMP/$mark
 echo "$tree" >"$file"
@@ -35,7 +41,7 @@ if runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$mark-$tree" -
       break
     fi
   done
-  [[ -z $run ]] || "$LOG" I ci-tree "run $run uploaded $mark for tree $tree, so the job does not run again" >&2
+  [[ -z $run ]] || "$LOG" I ci-tree "run $run uploaded $mark for tree $tree, so the checks of the files do not run again" >&2
 else
   "$LOG" W ci-tree "cannot ask GitHub whether a run uploaded $mark for tree $tree, so the job runs (hint: grant the job actions: read)" >&2
 fi

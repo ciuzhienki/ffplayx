@@ -33,7 +33,7 @@ MARK='^(#|//|<!--) TEMPLATE MANAGED( -->)?$'
 files=()
 while IFS= read -r -d '' file; do
   # In template/, a name may go on past .yml, as in packages.yml{% endif %}.jinja.
-  [[ $file =~ (^|/)workflows/[^/]*\.ya?ml[^/]*$ ]] || continue
+  [[ -f $file && $file =~ (^|/)workflows/[^/]*\.ya?ml[^/]*$ ]] || continue
   [[ -f .copier-answers.yml ]] && grep -Eq "$MARK" < <(head -n 3 "$file") && continue
   files+=("$file")
 done < <(git ls-files -z)

@@ -43,7 +43,7 @@ fi
 
 # The files of the project, staged or not, whatever LS_FILES says: the description of one depends on README.md alone.
 files() {
-  git ls-files --cached --others --exclude-standard -- "$@"
+  LS_FILES='' scripts/ls-files "$@"
 }
 
 status=0
@@ -128,18 +128,18 @@ if [[ -f index.html ]] && grep -q '<meta name="description" content="' index.htm
   fi
 fi
 
-# The key of a web app manifest on a line of its own, as Biome formats it, which keeps the rest of the file as it is.
-while IFS= read -r file; do
-  current=$(jq -r '.description // empty' "$file")
-  [[ -n $current && $current != "$text" ]] || continue
-  VALUE=$(json "$text") awk '!done && /^[[:space:]]*"description": "/ {
-    indent = $0; sub(/[^[:space:]].*$/, "", indent); comma = /,[[:space:]]*$/ ? "," : ""
-    $0 = indent "\"description\": " ENVIRON["VALUE"] comma; done = 1 } { print }' "$file" >"$tmp/new"
-  update "$file" "$tmp/new" description
+# Change only a description already present, even when other fields share its line.
+while IFS= read -r -d '' file; do
+  if jq -e --arg text "$text" 'has("description") and .description != $text' "$file" >/dev/null; then
+    jq --arg text "$text" '.description = $text' "$file" >"$tmp/new"
+    update "$file" "$tmp/new" description
+  else
+    [[ $? == 1 ]] || fail "cannot read $file"
+  fi
 done < <(files '*.webmanifest')
 
 # The name and the summary of the AppStream file, the first of each without attributes, outside <developer>, which has a name of its own; a desktop file escapes a backslash alone of these.
-mapfile -t metainfo < <(files '*.metainfo.xml')
+mapfile -d '' -t metainfo < <(files '*.metainfo.xml')
 if ((${#metainfo[@]} == 1)); then
   xml=$(tr '\n' ' ' <"${metainfo[0]}")
   xml=${xml//<developer[ >]*<\/developer>/}
@@ -156,7 +156,7 @@ if ((${#metainfo[@]} == 1)); then
   if [[ $xml == *"<summary>"*"</summary>"* ]]; then
     summary=${xml#*<summary>} summary=$(squeeze <<<"${summary%%</summary>*}" | unescape)
   fi
-  while IFS= read -r file; do
+  while IFS= read -r -d '' file; do
     NAME=${name//\\/\\\\} COMMENT=${summary//\\/\\\\} awk '
       /^\[/ { group = $0 }
       group == "[Desktop Entry]" && /^Name=/ && ENVIRON["NAME"] != "" { $0 = "Name=" ENVIRON["NAME"] }

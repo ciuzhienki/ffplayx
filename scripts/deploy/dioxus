@@ -3,7 +3,7 @@
 # Builds the release bundle of the Dioxus app with mise run build:dioxus, for the architecture of the server when the app has one, then ships it with scripts/deploy/ssh.
 #
 # usage: deploy/dioxus -s <bundle> [-n] [-b] [-t <target>] [-a <source>]... [-k <count>] [-r <command>] <host> [<path>]
-#   -s  the bundle, relative to the directory that dx builds the app in, <target>/dx/<app>/, which deploy:dioxus passes
+#   -s  the bundle, relative to the directory that dx builds the app in, which deploy:dioxus passes
 #   -n  ship the existing bundle without building it again
 #   -b  roll back, as scripts/deploy/ssh does, with no build
 #   -t  the target triple of the server of a fullstack app (default: the Linux triple of what scripts/host-arch asks the server for)
@@ -48,16 +48,10 @@ if ((rollback)); then
 fi
 # The build removes the bundle first, so it must stay inside the directory of dx.
 [[ -n $bundle && /$bundle/ != */../* ]] || usage
-for tool in cargo jq; do
+for tool in cargo node; do
   command -v "$tool" >/dev/null || fail "$tool not found (hint: mise install)"
 done
-# dx names its directory after the bin target that it builds, not after the project: default-run, else the one bin target, else the package; and it puts the directory in the target directory of Cargo, which CARGO_TARGET_DIR or a workspace moves. This follows dioxus-cli 0.7 and 0.8.
-app=$(cargo metadata --no-deps --offline --quiet --format-version 1 | jq -er --arg manifest "$(pwd -P)/Cargo.toml" '
-  .target_directory as $target
-  | .packages[] | select(.manifest_path == $manifest)
-  | [.targets[] | select(.kind | any(. == "bin")) | .name] as $bins
-  | $target + "/dx/" + (.default_run // (if ($bins | length) == 1 then $bins[0] else .name end))') ||
-  fail "cannot find the package of Cargo.toml (hint: in a workspace, override deploy:dioxus in mise.toml)"
+app=$(node scripts/dioxus-dir.mjs) || fail "cannot locate the bundle of this package"
 bundle=$app/$bundle
 
 # Only a fullstack app has a server, which scripts/rust-cross builds for the architecture of the host; a web app is the same on every server.
