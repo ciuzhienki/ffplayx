@@ -6,6 +6,8 @@ use ffmpeg::media::Type;
 use ffmpeg::subtitle::Rect;
 use ffmpeg_next as ffmpeg;
 
+use super::line::Timing;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbeddedTrack {
     pub stream_index: usize,
@@ -42,22 +44,30 @@ fn is_text_subtitle(codec_id: Id) -> bool {
     )
 }
 
-pub(crate) fn discover_tracks(input: &Input) -> Vec<EmbeddedTrack> {
-    let mut tracks = Vec::new();
-    for stream in input.streams() {
-        let params = stream.parameters();
-        if params.medium() != Type::Subtitle || !is_text_subtitle(params.id()) {
-            continue;
-        }
-        tracks.push(EmbeddedTrack {
-            stream_index: stream.index(),
-            label: stream_label(&stream, tracks.len() + 1),
-        });
-    }
-    tracks
+/// Returns the text subtitle streams of `input`.
+pub(super) fn discover_tracks(input: &Input) -> Vec<EmbeddedTrack> {
+    tracks(input, |params| {
+        params.medium() == Type::Subtitle && is_text_subtitle(params.id())
+    })
 }
 
-pub(crate) fn stream_label(stream: &ffmpeg::Stream<'_>, number: usize) -> String {
+/// Returns the streams of `input` that `wanted` picks, named by their tags or else by their number among them.
+pub(super) fn tracks(
+    input: &Input,
+    wanted: impl Fn(&ffmpeg::codec::Parameters) -> bool,
+) -> Vec<EmbeddedTrack> {
+    input
+        .streams()
+        .filter(|stream| wanted(&stream.parameters()))
+        .enumerate()
+        .map(|(i, stream)| EmbeddedTrack {
+            stream_index: stream.index(),
+            label: stream_label(&stream, i + 1),
+        })
+        .collect()
+}
+
+fn stream_label(stream: &ffmpeg::Stream<'_>, number: usize) -> String {
     let meta = stream.metadata();
     let title = meta.get("title").map(str::trim).filter(|s| !s.is_empty());
     let lang = meta
@@ -72,28 +82,24 @@ pub(crate) fn stream_label(stream: &ffmpeg::Stream<'_>, number: usize) -> String
     }
 }
 
-pub(crate) fn decode_packet(
+pub(super) fn decode_packet(
     decoder: &mut ffmpeg::decoder::Subtitle,
     packet: &ffmpeg::Packet,
-    stream_index: usize,
-    time_base: ffmpeg::Rational,
+    timing: Timing,
 ) -> Option<EmbeddedCue> {
     let mut sub = ffmpeg::Subtitle::new();
     let got = decoder.decode(packet, &mut sub).ok()?;
     if !got {
         return None;
     }
-    let tb = f64::from(time_base.numerator()) / f64::from(time_base.denominator().max(1));
-    let base_pts = sub
-        .pts()
-        .map(|p| p as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE))
-        .or_else(|| packet.pts().map(|p| p as f64 * tb))?;
-    let start = base_pts + f64::from(sub.start()) / 1000.0;
+    // The decoder does not know the time base of the stream, so it leaves the time of the subtitle open.
+    let time = timing.at(packet.pts()?);
+    let start = time + f64::from(sub.start()) / 1000.0;
     let end_ms = sub.end();
     let end = if end_ms > sub.start() {
-        base_pts + f64::from(end_ms) / 1000.0
+        time + f64::from(end_ms) / 1000.0
     } else if packet.duration() > 0 {
-        start + packet.duration() as f64 * tb
+        start + timing.length(packet.duration())
     } else {
         start + 4.0
     };
@@ -119,7 +125,7 @@ pub(crate) fn decode_packet(
         return None;
     }
     Some(EmbeddedCue {
-        stream_index,
+        stream_index: packet.stream(),
         start,
         end,
         text: lines.join("\n"),

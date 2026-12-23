@@ -94,6 +94,10 @@ Drop audio or video files, folders, subtitles (SRT or WebVTT), playlists (M3U, M
 
 In the browser, imported playlists need their folder added once so the browser can read the files; unsupported formats are struck out and skipped, while staying intact when exported.
 
+### Background Playback
+
+When you minimize the player or switch tabs, playback and playlist changes continue. To save power, visuals stop drawing, and the desktop app stops decoding the picture of a video, after at most one track's duration, capped at five minutes. If the duration is unknown, the limit is three minutes. Changing tracks in the background keeps the original limit. Both resume at the current position when the player comes back into view, and the desktop app lets the screen turn off meanwhile. A visible picture-in-picture window keeps updating.
+
 ### Web Links
 
 A link can open remote media, playlists, subtitles, and visit-only playback settings (parameters: `playlist`, `url`, `subtitle`, `t`, `shuffle`, `repeat`, `visuals`, `speed`, `volume`; a link can lower volume, never raise it). Remote servers must allow cross-origin requests (CORS) for playlists, subtitles, and visuals in the browser.

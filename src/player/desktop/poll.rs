@@ -5,6 +5,7 @@ use ffplayx::engine::{Failure, Snapshot};
 
 use super::{Player, failure_text, warning_text};
 use crate::hooks::sleep;
+use crate::player::{AbLoop, controls::AB_LOOP_CHECK};
 
 struct Poll {
     track_seq: u64,
@@ -21,6 +22,26 @@ struct Poll {
 const POLL_MS: i32 = 80;
 
 impl Player {
+    /// On Linux, WebKit can stop acknowledging DOM edits while minimized, which stalls the futures of `Dioxus`. Let GTK drive playback on the same UI thread even without animation frames.
+    pub fn use_engine_poll(self) {
+        #[cfg(not(target_os = "linux"))]
+        use_future(move || self.poll_engine());
+
+        #[cfg(target_os = "linux")]
+        dioxus::core::use_hook_with_cleanup(
+            move || {
+                let runtime = dioxus::core::Runtime::current();
+                let scope = dioxus::core::current_scope_id();
+                let mut poll = Box::pin(self.poll_engine());
+                let task = gio::glib::MainContext::default().spawn_local(std::future::poll_fn(
+                    move |cx| runtime.in_scope(scope, || poll.as_mut().poll(cx)),
+                ));
+                std::rc::Rc::new(task)
+            },
+            |task| task.abort(),
+        );
+    }
+
     pub async fn poll_engine(mut self) {
         let mut ready_seq = 0u64;
         let mut ended_seq = 0u64;
@@ -36,8 +57,13 @@ impl Player {
                 // Sleep without waking while stopped or paused; control actions notify us.
                 wake.notified().await;
             } else {
+                let interval = if self.ab_loop.peek().and_then(|l| l.end).is_some() {
+                    AB_LOOP_CHECK
+                } else {
+                    POLL_MS
+                };
                 tokio::select! {
-                    () = sleep(POLL_MS) => {}
+                    () = sleep(interval) => {}
                     () = wake.notified() => {}
                 }
             }
@@ -47,6 +73,10 @@ impl Player {
             let active = *self.active_seq.peek();
             if active == 0 {
                 continue;
+            }
+            let seen = engine.is_seen();
+            if *self.seen.peek() != seen {
+                self.seen.set(seen);
             }
             let current = self.active_cues.peek();
             let snap = engine.read_snapshot(|s| {
@@ -91,6 +121,19 @@ impl Player {
             if let Some(opened) = snap.opened {
                 ready_seq = active;
                 self.on_desktop_ready(opened);
+            }
+            // Keep A-B playback on the same clock as track changes. Wait for each seek to finish before checking the position again.
+            if caught_up
+                && !snap.paused
+                && let Some(AbLoop {
+                    start,
+                    end: Some(end),
+                }) = *self.ab_loop.peek()
+                && snap.position >= end
+            {
+                engine.seek(start);
+                self.position.set(start);
+                continue;
             }
             let has_caption = self.caption.peek().is_some();
             let duration = *self.duration.peek();

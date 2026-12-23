@@ -88,7 +88,6 @@
 	"bit depth": "位元深度",
 	"bitrate": "位元率",
 	"cannot close the picture-in-picture window": "無法關閉子母畫面視窗",
-	"cannot draw the visuals: {reason}": "無法繪製視覺化：{reason}",
 	"cannot export: {reason}": "無法匯出：{reason}",
 	"cannot import the playlist: {reason}": "無法匯入播放清單：{reason}",
 	"cannot keep the player for offline use: {reason}": "無法保存播放器以供離線使用：{reason}",

@@ -260,8 +260,6 @@ pub async fn read_tags(path: &Path) -> Option<Result<Meta, String>> {
 #[cfg(feature = "desktop")]
 fn read_tags_sync(path: &Path) -> Option<Result<Meta, String>> {
     use lofty::config::ParseOptions;
-    use lofty::file::{AudioFile, TaggedFileExt};
-    use lofty::prelude::{Accessor, ItemKey};
     use lofty::probe::Probe;
 
     if let Ok(probe) = Probe::open(path)
@@ -271,48 +269,7 @@ fn read_tags_sync(path: &Path) -> Option<Result<Meta, String>> {
         && probe.file_type().is_some()
         && let Ok(file) = probe.read()
     {
-        let properties = file.properties();
-        let duration = properties.duration().as_secs_f64();
-        let mut meta = Meta {
-            format: Some(format!("{:?}", file.file_type()).to_uppercase()),
-            sample_rate: properties.sample_rate(),
-            bit_depth: properties.bit_depth(),
-            channels: properties.channels(),
-            bitrate: properties.audio_bitrate().or(properties.overall_bitrate()),
-            duration: (duration > 0.0).then_some(duration),
-            ..Meta::default()
-        };
-        if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-            let text = |value: Option<std::borrow::Cow<'_, str>>| {
-                value
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-            };
-            meta.title = text(tag.title());
-            meta.artist = text(tag.artist());
-            meta.album = text(tag.album());
-            meta.album_artist = tag
-                .get_string(ItemKey::AlbumArtist)
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
-            meta.track = tag.track().map(|n| (n, tag.track_total()));
-            meta.disc = tag.disk().map(|n| (n, tag.disk_total()));
-            meta.date = tag.date().map(|d| d.to_string());
-            meta.genre = text(tag.genre());
-            meta.comment = text(tag.comment());
-            let pictures = tag.pictures();
-            let cover = pictures
-                .iter()
-                .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
-                .or_else(|| pictures.first());
-            meta.cover = cover.map(|p| Cover {
-                mime: p
-                    .mime_type()
-                    .map_or("image/jpeg", |m| m.as_str())
-                    .to_string(),
-                data: p.data().to_vec(),
-            });
-        }
+        let mut meta = Meta::of(&file);
         // `lofty` reads the tags of some files whose length it cannot tell, such as a video in an MP4 file; FFmpeg then measures it, as for any file it plays.
         if meta.duration.is_none() {
             meta.duration = ffplayx::engine::meta::probe(path)
@@ -340,6 +297,7 @@ fn read_tags_sync(path: &Path) -> Option<Result<Meta, String>> {
             bitrate: p.bitrate,
             duration: p.duration,
             cover: p.cover.map(|(mime, data)| Cover { mime, data }),
+            has_cover: false,
         })),
         Err(err) => Some(Err(err)),
     }

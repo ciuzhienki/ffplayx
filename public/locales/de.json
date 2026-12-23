@@ -88,7 +88,6 @@
 	"bit depth": "Bittiefe",
 	"bitrate": "Bitrate",
 	"cannot close the picture-in-picture window": "Das Bild-im-Bild-Fenster lässt sich nicht schließen",
-	"cannot draw the visuals: {reason}": "Visualisierungen können nicht gezeichnet werden: {reason}",
 	"cannot export: {reason}": "Export nicht möglich: {reason}",
 	"cannot import the playlist: {reason}": "Wiedergabeliste kann nicht importiert werden: {reason}",
 	"cannot keep the player for offline use: {reason}": "Der Player kann nicht für die Offline-Nutzung gespeichert werden: {reason}",

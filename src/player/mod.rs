@@ -1,11 +1,13 @@
 mod captions;
 mod controls;
+mod cover;
 mod describe;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod entry;
 mod frames;
 mod layers;
+mod load;
 mod local;
 mod menus;
 mod open;
@@ -144,6 +146,9 @@ pub struct Player {
     pub cover_data: Signal<CoverData>,
     #[cfg(feature = "desktop")]
     poll_wake: Signal<Arc<tokio::sync::Notify>>,
+    /// Whether the window was in view lately, as far as its page asks for frames.
+    #[cfg(feature = "desktop")]
+    pub seen: Signal<bool>,
     pub visuals: Signal<Visuals>,
     pub visuals_on_videos: Signal<bool>,
     /// The sample rate the spectrum is drawn for; see [`Player::sync_reference_rate`].
@@ -184,6 +189,8 @@ pub struct Player {
     tag_reader: Signal<bool>,
     /// The cover of the current entry, by entry id, as an image URL.
     pub cover: Signal<Option<(u64, Rc<ObjectUrl>)>>,
+    /// The entry whose cover was asked for last, so that it is read from the file once.
+    cover_asked: Signal<Option<u64>>,
     pub message: Signal<Option<Message>>,
     pub notice: Signal<Option<Notice>>,
     /// Entries skipped in a row because they could not play, reported together.
@@ -243,6 +250,8 @@ impl Player {
             cover_data: owned(Arc::new(Mutex::new(None))),
             #[cfg(feature = "desktop")]
             poll_wake: owned(Arc::new(tokio::sync::Notify::new())),
+            #[cfg(feature = "desktop")]
+            seen: owned(true),
             visuals: owned(
                 saved_item(VISUALS_KEY).map_or_else(Visuals::default, |s| Visuals::parse(&s)),
             ),
@@ -280,6 +289,7 @@ impl Player {
             locked: owned(false),
             tag_reader: owned(false),
             cover: owned(None),
+            cover_asked: owned(None),
             message: owned(None),
             notice: owned(None),
             skipped: owned(Vec::new()),

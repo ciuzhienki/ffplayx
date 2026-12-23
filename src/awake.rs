@@ -10,10 +10,18 @@ use crate::player::Player;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wake {
     Nothing,
-    /// The computer, not the screen: sound plays with nothing to watch.
+    /// The computer, not the screen: sound plays with nothing to watch, or out of view.
     System,
     /// The screen and the computer: the stage shows a picture or visuals that play.
     Screen,
+}
+
+/// Returns whether anyone may watch the stage. The browser itself lets the screen of a hidden page turn off.
+fn seen(_player: &Player) -> bool {
+    #[cfg(feature = "desktop")]
+    return (_player.seen)();
+    #[cfg(feature = "web")]
+    true
 }
 
 /// Returns what `player` needs kept awake now, subscribing to what it depends on.
@@ -21,7 +29,7 @@ fn wanted(player: &Player) -> Wake {
     let playing = player.loaded_entry.read().is_some() && !(player.paused)();
     if !playing {
         Wake::Nothing
-    } else if player.picture_shown() || !player.shown_visuals().is_empty() {
+    } else if (player.picture_shown() || !player.shown_visuals().is_empty()) && seen(player) {
         Wake::Screen
     } else {
         Wake::System
@@ -67,6 +75,42 @@ pub fn use_keep_awake(player: Player) {
             }
         });
         use_effect(move || inhibitor.set(wanted(&player)));
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+    use crate::player::tests::Harness;
+    use ffplayx::engine::FrameQuery;
+
+    #[test]
+    fn the_screen_stays_on_only_while_the_window_is_in_view() {
+        let mut h = Harness::new();
+        h.act(|p| assert_eq!(wanted(&p), Wake::Nothing));
+        let tone = h.media.tone("tone.wav", 20.0);
+        h.add(vec![tone]);
+        let ask = |p: Player, hidden| {
+            let query = FrameQuery {
+                width: 64,
+                height: 48,
+                hidden,
+                ..FrameQuery::default()
+            };
+            p.engine.peek().as_ref().unwrap().next_frame(query);
+        };
+        h.run_until("the visuals are watched", |p| {
+            ask(p, false);
+            wanted(&p) == Wake::Screen
+        });
+        h.run_until("the window is out of view", |p| {
+            ask(p, true);
+            wanted(&p) == Wake::System
+        });
+        h.run_until("it is back", |p| {
+            ask(p, false);
+            wanted(&p) == Wake::Screen
+        });
     }
 }
 

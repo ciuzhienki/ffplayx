@@ -2,23 +2,6 @@
 
 use super::*;
 
-/// Asks for the picture, as the stage does, so a paused seek shows it.
-const PICTURE: FrameQuery = FrameQuery {
-    width: 64,
-    height: 48,
-    screen_height: 1080,
-    show_video: true,
-    prefer_yuv: true,
-    last_video_seq: 0,
-    page_ms: None,
-    frame_ms: None,
-};
-
-/// Waits for `engine` to handle the commands sent to it.
-fn settle(engine: &Engine) {
-    wait_until(engine, "the commands are handled", |s| engine.caught_up(s));
-}
-
 /// Waits for playback to leave `from` once the commands are handled, and returns where it went.
 fn moved_from(engine: &Engine, from: f64) -> f64 {
     settle(engine);
@@ -58,11 +41,7 @@ fn playing_after_a_paused_seek_starts_at_the_target() {
     engine.pause();
     // The picture at the target shows while paused.
     engine.seek(3.5);
-    wait_for_payload(
-        &engine,
-        PICTURE,
-        crate::engine::payload::FRAME_KIND_VIDEO_YUV,
-    );
+    next_picture(&engine);
     engine.play();
     let earliest = earliest_over(&engine, 400);
     assert!(earliest >= 3.5 - 1e-6, "went back to {earliest}");
@@ -131,4 +110,42 @@ fn an_exact_seek_to_the_end_ends_the_source() {
     let duration = engine.snapshot().duration;
     engine.seek(duration);
     wait_until(&engine, "the video ends", |s| s.ended);
+}
+
+#[test]
+fn a_paused_seek_far_from_its_key_frame_shows_the_frame_there() {
+    let media = TestMedia::new("engine-long-seek");
+    let (engine, _) = open(&media.gray_ramp("ramp.mkv", 8));
+    engine.next_frame(PICTURE);
+    engine.pause();
+    settle(&engine);
+    // The first picture, which the pause had drawn, may still wait for the page.
+    engine.seek(7.0);
+    settle(&engine);
+    let mut time = gray_time(&next_picture(&engine));
+    if time < 1.0 {
+        time = gray_time(&next_picture(&engine));
+    }
+    assert_near(time, 7.0);
+}
+
+#[test]
+fn a_source_whose_timestamps_start_later_plays_from_zero() {
+    let media = TestMedia::new("engine-late-start");
+    let (engine, _) = open(&media.gray_ramp_from("late.mkv", 3, 90));
+    let first = engine.snapshot();
+    assert_near(first.position, 0.0);
+    assert!((first.contents.info.start - 90.0).abs() < 0.1);
+    assert_near(
+        gray_time(&next_picture(&engine)),
+        engine.snapshot().position,
+    );
+    engine.pause();
+    engine.seek(2.0);
+    settle(&engine);
+    assert_near(engine.snapshot().position, 2.0);
+    assert_near(gray_time(&next_picture(&engine)), 2.0);
+    engine.play();
+    let end = wait_until(&engine, "the video ends", |s| s.ended).position;
+    assert_near(end, 3.0);
 }

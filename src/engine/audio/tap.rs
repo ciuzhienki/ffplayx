@@ -37,7 +37,16 @@ impl SampleTap {
     }
 
     pub(crate) fn sample_rate(&self) -> f32 {
-        self.sample_rate.load(Ordering::Relaxed) as f32
+        self.rate() as f32
+    }
+
+    /// The rate of the samples, which another output device may change.
+    pub(super) fn rate(&self) -> u32 {
+        self.sample_rate.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_rate(&self, rate: u32) {
+        self.sample_rate.store(rate, Ordering::Relaxed);
     }
 
     #[inline]

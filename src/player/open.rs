@@ -8,14 +8,12 @@ use dioxus::core::spawn_forever;
 use dioxus::html::FileData;
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
-use web_sys::{Blob, BlobPropertyBag, FileSystemEntry};
+use web_sys::FileSystemEntry;
 
 use super::captions::attached;
-#[cfg(feature = "web")]
-use super::describe_js;
 use super::entry::AttachedSubtitle;
-use super::local::{FileIndex, FileKey, file_key, is_media, is_playlist, read_text};
-use super::{Entry, Media, ObjectUrl, Player, Tags, web_address};
+use super::local::{FileIndex, FileKey, file_key, is_media, is_playlist, read_playlist};
+use super::{Entry, Media, Player, Tags, web_address};
 use crate::files::{self, LocalFile, Picked};
 use crate::hooks::random;
 use crate::i18n::t;
@@ -93,12 +91,7 @@ impl Player {
                 types
             ));
         }
-        if skipped > 0 {
-            problems.push(t!(
-                "files skipped: {count}; they are not media, subtitles, or playlists, or could not be read",
-                count = skipped
-            ));
-        }
+        problems.extend(files_skipped(skipped));
         if !problems.is_empty() {
             self.warn(problems.join("; "));
         }
@@ -108,10 +101,7 @@ impl Player {
         if let Some(list) = playlists.next() {
             let problems = playlists_skipped(playlists.count()).into_iter().collect();
             spawn_forever(async move {
-                match read_text(&list.file)
-                    .await
-                    .and_then(|text| format::parse(&list.path, &text))
-                {
+                match read_playlist(&list.file, &list.path).await {
                     Ok(items) => {
                         // Shuffle is one setting for everything added, playlists too.
                         let shuffle = self.playlist.peek().shuffle();
@@ -128,7 +118,7 @@ impl Player {
                             },
                         );
                     }
-                    Err(err) => self.fail(t!("cannot import the playlist: {reason}", reason = err)),
+                    Err(err) => self.fail(err),
                 }
             });
             return;
@@ -195,12 +185,20 @@ impl Player {
         spawn_forever(async move {
             let mut batch: Vec<(u64, Tags)> = Vec::new();
             while let Some((id, file)) = self.next_untagged(&batch) {
-                let tags = match files::read_tags(&file).await {
-                    Some(Ok(meta)) => Tags::Read(Rc::new(meta)),
+                let read = files::read_tags(&file).await;
+                let is_current = self.playlist.peek().current().map(|e| e.id) == Some(id);
+                let tags = match read {
+                    Some(Ok(mut meta)) => {
+                        let cover = meta.cover.take();
+                        meta.has_cover = cover.is_some();
+                        if is_current && let Some(cover) = cover {
+                            self.set_cover(id, cover);
+                        }
+                        Tags::Read(Rc::new(meta))
+                    }
                     Some(Err(err)) => Tags::Failed(err),
                     None => Tags::Unsupported,
                 };
-                let is_current = self.playlist.peek().current().map(|e| e.id) == Some(id);
                 batch.push((id, tags));
                 if is_current || batch.len() >= 16 {
                     self.flush_tag_batch(&mut batch);
@@ -249,52 +247,10 @@ impl Player {
         }
     }
 
-    pub(super) fn show_cover(mut self) {
-        let current = self
-            .playlist
-            .peek()
-            .current()
-            .map(|e| (e.id, e.meta().and_then(|m| m.cover.clone())));
-        let shown = self.cover.peek().as_ref().map(|(id, _)| *id);
-        match current {
-            Some((id, Some(cover))) if shown != Some(id) => {
-                #[cfg(feature = "web")]
-                {
-                    let options = BlobPropertyBag::new();
-                    options.set_type(&cover.mime);
-                    let bytes = js_sys::Uint8Array::from(cover.data.as_slice());
-                    let url = Blob::new_with_u8_array_sequence_and_options(
-                        &js_sys::Array::of1(&bytes),
-                        &options,
-                    )
-                    .map_err(|err| describe_js(&err))
-                    .and_then(|blob| ObjectUrl::new(&blob));
-                    match url {
-                        Ok(url) => self.cover.set(Some((id, Rc::new(url)))),
-                        Err(err) => {
-                            self.cover.set(None);
-                            self.warn(t!("cannot show the cover: {reason}", reason = err));
-                        }
-                    }
-                }
-                #[cfg(feature = "desktop")]
-                {
-                    if let Ok(mut slot) = self.cover_data.peek().lock() {
-                        *slot = Some((id, cover.mime, cover.data));
-                    }
-                    let url = ObjectUrl::from_asset(format!("/ffplayx/cover/{id}"));
-                    self.cover.set(Some((id, Rc::new(url))));
-                }
-            }
-            Some((_, Some(_))) => {}
-            _ if shown.is_some() => {
-                #[cfg(feature = "desktop")]
-                if let Ok(mut slot) = self.cover_data.peek().lock() {
-                    *slot = None;
-                }
-                self.cover.set(None);
-            }
-            _ => {}
+    /// Adds the links dragged from a page, of which the list puts each on its own line.
+    pub fn add_links(self, links: &str) {
+        for link in links.lines().filter(|l| !l.starts_with('#')) {
+            self.add_url(link);
         }
     }
 
@@ -468,6 +424,16 @@ impl Player {
         }
         self.load_current();
     }
+}
+
+/// Says that `count` files were left out, as they are of no use here.
+pub(super) fn files_skipped(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        t!(
+            "files skipped: {count}; they are not media, subtitles, or playlists, or could not be read",
+            count
+        )
+    })
 }
 
 /// Says that `count` more playlists were given than the one that opens, as importing one replaces the queue.

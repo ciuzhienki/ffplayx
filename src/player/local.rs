@@ -8,8 +8,9 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::File;
 
 use crate::files::{LocalFile, Picked};
+use crate::i18n::t;
 use crate::media_types::{self, Kind};
-use crate::playlist::format;
+use crate::playlist::format::{self, Item};
 use crate::subtitle;
 
 /// An import or a retry looks up many entries in the same set of picked files.
@@ -126,6 +127,14 @@ pub(super) fn is_media(picked: &Picked) -> bool {
 
 pub(super) fn is_playlist(path: &str) -> bool {
     media_types::kind(path) == Some(Kind::Playlist)
+}
+
+/// Reads the entries of a playlist file, whose kind `name` tells, or says why the import fails.
+pub(super) async fn read_playlist(file: &LocalFile, name: &str) -> Result<Vec<Item>, String> {
+    read_text(file)
+        .await
+        .and_then(|text| format::parse(name, &text))
+        .map_err(|err| t!("cannot import the playlist: {reason}", reason = err))
 }
 
 #[cfg(feature = "web")]

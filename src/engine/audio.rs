@@ -1,12 +1,12 @@
 //! Native stereo `f32` audio output through `cpal`, with an exact playback clock and a sample tap that records audio as it reaches the output device.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
+use cpal::{BufferSize, ErrorKind, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
 
 use crate::noted::OrNote;
 
@@ -22,6 +22,9 @@ const TARGET_BUFFER_FRAMES: u32 = 512;
 /// Capacity of the playback ring buffer in stereo frames (about 0.6 s at 48 kHz).
 const PLAY_RING_FRAMES: usize = 32_768;
 
+/// How long to wait between two tries to open the output again after its device went away.
+const RETRY: Duration = Duration::from_secs(2);
+
 /// Frames stay in stereo pairs even when a write wraps around the ring.
 struct Queue {
     frames: VecDeque<[f32; 2]>,
@@ -34,12 +37,21 @@ impl Queue {
         }
     }
 
+    fn free(&self) -> usize {
+        self.frames.capacity() - self.frames.len()
+    }
+
     fn push_interleaved(&mut self, samples: &[f32]) -> usize {
-        let free = self.frames.capacity() - self.frames.len();
         let pairs = samples.as_chunks::<2>().0;
-        let count = free.min(pairs.len());
+        let count = self.free().min(pairs.len());
         self.frames.extend(pairs.iter().take(count).copied());
         count * 2
+    }
+
+    fn push_silence(&mut self, frames: usize) -> usize {
+        let count = self.free().min(frames);
+        self.frames.extend(std::iter::repeat_n([0.0; 2], count));
+        count
     }
 
     fn take(&mut self, count: usize) -> impl Iterator<Item = [f32; 2]> {
@@ -52,11 +64,9 @@ struct Shared {
     tap: Arc<SampleTap>,
     paused: AtomicBool,
     muted: AtomicBool,
+    /// The device went away, or changed so that its stream must open again.
+    lost: AtomicBool,
     volume_bits: AtomicU32,
-    speed_bits: AtomicU64,
-    clock_base_bits: AtomicU64,
-    played_frames: AtomicU64,
-    sample_rate: u32,
 }
 
 impl Shared {
@@ -66,12 +76,14 @@ impl Shared {
             tap: Arc::new(SampleTap::new(sample_rate)),
             paused: AtomicBool::new(true),
             muted: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0_f32.to_bits()),
-            speed_bits: AtomicU64::new(1.0_f64.to_bits()),
-            clock_base_bits: AtomicU64::new(0.0_f64.to_bits()),
-            played_frames: AtomicU64::new(0),
-            sample_rate,
         }
+    }
+
+    /// The queue, held only to copy samples. The device waits for it those few microseconds, rather than play a whole block of silence.
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The sound device and silent playback advance the same clock and tap the same pre-volume samples.
@@ -86,7 +98,6 @@ impl Shared {
         }
         if pos > start {
             self.tap.commit_at(start, pos, now);
-            self.played_frames.fetch_add(pos - start, Ordering::Relaxed);
         }
     }
 
@@ -101,10 +112,7 @@ impl Shared {
         } else {
             f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
         };
-        let Ok(mut queue) = self.queue.try_lock() else {
-            out.fill(silence);
-            return;
-        };
+        let mut queue = self.queue();
         let mut frames = out.chunks_exact_mut(channels);
         self.play(&mut queue, frames.len(), |l, r| match frames.next() {
             Some([mono]) => *mono = convert((l + r) * 0.5 * gain),
@@ -130,26 +138,41 @@ fn unsigned(sample: f32) -> u16 {
     ((sample.clamp(-1.0, 1.0) * 0.5 + 0.5) * f32::from(u16::MAX)) as u16
 }
 
+/// What the output plays at one speed: from the frame `from` of the tap on, the source from `time`.
+#[derive(Clone, Copy)]
+struct Stretch {
+    from: u64,
+    time: f64,
+    speed: f64,
+}
+
 /// Native audio output stream, or a silent fallback when no audio device exists.
 pub(crate) struct AudioOut {
     shared: Arc<Shared>,
     stream: Option<Stream>,
     warning: Option<String>,
+    /// The frame of the tap where the queue ends.
+    end: u64,
+    /// What the clock counts by, oldest first. A change of speed adds one that begins where the sound of that speed does.
+    stretches: VecDeque<Stretch>,
+    /// When a device was last asked for.
+    tried: Instant,
 }
 
 impl AudioOut {
     pub(crate) fn open() -> Self {
-        match open_cpal() {
-            Ok((shared, stream)) => Self {
-                shared,
-                stream: Some(stream),
-                warning: None,
-            },
-            Err(err) => Self {
-                shared: Arc::new(Shared::new(FALLBACK_RATE)),
-                stream: None,
-                warning: Some(err),
-            },
+        let shared = Arc::new(Shared::new(FALLBACK_RATE));
+        let (stream, warning) = match open_cpal(&shared, None) {
+            Ok(stream) => (Some(stream), None),
+            Err(err) => (None, Some(err)),
+        };
+        Self {
+            shared,
+            stream,
+            warning,
+            end: 0,
+            stretches: VecDeque::new(),
+            tried: Instant::now(),
         }
     }
 
@@ -157,12 +180,49 @@ impl AudioOut {
         self.stream.is_some()
     }
 
+    /// Whether the device went away, and it is time to look for one again.
+    pub(crate) fn wants_device(&self) -> bool {
+        self.shared.lost.load(Ordering::Relaxed) && self.tried.elapsed() >= RETRY
+    }
+
+    /// Opens the output again, on the default device of now; without one, playback goes on in silence. The queue plays on, unless the device takes another rate only: then it is dropped, and its rate is returned.
+    pub(crate) fn reopen(&mut self) -> Option<u32> {
+        self.tried = Instant::now();
+        // Dropping the stream joins its thread, so that no callback runs while the rate changes.
+        self.stream = None;
+        let rate = self.sample_rate();
+        let lost = self.shared.lost.swap(false, Ordering::Relaxed);
+        let opened = open_cpal(&self.shared, Some(rate));
+        let changed = self.sample_rate() != rate;
+        if changed {
+            self.clear();
+        }
+        let playing = opened.and_then(|stream| {
+            if !self.is_paused() {
+                stream.play().map_err(|err| refused(&err))?;
+            }
+            Ok(stream)
+        });
+        match playing {
+            Ok(stream) => {
+                self.stream = Some(stream);
+                self.warning = None;
+            }
+            Err(err) => {
+                self.shared.lost.store(lost, Ordering::Relaxed);
+                self.warning = Some(err);
+            }
+        }
+        changed.then_some(rate)
+    }
+
+    /// Why there is no sound device, if so.
     pub(crate) fn warning(&self) -> Option<&str> {
         self.warning.as_deref()
     }
 
     pub(crate) fn sample_rate(&self) -> u32 {
-        self.shared.sample_rate
+        self.shared.tap.rate()
     }
 
     pub(crate) fn tap(&self) -> Arc<SampleTap> {
@@ -170,54 +230,67 @@ impl AudioOut {
     }
 
     pub(crate) fn queued_frames(&self) -> usize {
-        self.shared.queue.lock().map_or(0, |q| q.frames.len())
+        self.end.saturating_sub(self.shared.tap.write_cursor()) as usize
     }
 
-    /// Keep a quarter second queued, leaving room for another decoded block.
-    pub(crate) fn target_frames(&self) -> usize {
-        (self.sample_rate() as usize / 4).min(PLAY_RING_FRAMES - 2048)
+    /// How many frames the output lacks of the quarter second that it keeps queued, which leaves room for another decoded block.
+    pub(crate) fn missing_frames(&self) -> usize {
+        (self.sample_rate() as usize / 4)
+            .min(PLAY_RING_FRAMES - 2048)
+            .saturating_sub(self.queued_frames())
     }
 
     /// Pushes interleaved stereo `f32` samples and returns how many float values were taken.
-    pub(crate) fn push(&self, samples: &[f32]) -> usize {
-        self.shared
-            .queue
-            .lock()
-            .map_or(0, |mut q| q.push_interleaved(samples))
+    pub(crate) fn push(&mut self, samples: &[f32]) -> usize {
+        if samples.is_empty() {
+            return 0;
+        }
+        let taken = self.shared.queue().push_interleaved(samples);
+        self.end += taken as u64 / 2;
+        taken
+    }
+
+    /// Queues silence, by which the clock goes on, and returns how many frames of it there was room for.
+    pub(crate) fn push_silence(&mut self, frames: usize) -> usize {
+        if frames == 0 {
+            return 0;
+        }
+        let taken = self.shared.queue().push_silence(frames);
+        self.end += taken as u64;
+        taken
     }
 
     /// Drains `frames` stereo frames directly into the tap when running without a sound device.
     pub(crate) fn pump_silent(&self, frames: usize) {
-        if self.shared.paused.load(Ordering::Relaxed) {
-            return;
-        }
-        let Ok(mut q) = self.shared.queue.lock() else {
-            return;
-        };
-        self.shared.play(&mut q, frames, |_, _| {});
-    }
-
-    pub(crate) fn clear(&self) {
-        if let Ok(mut q) = self.shared.queue.lock() {
-            q.frames.clear();
+        if !self.is_paused() {
+            self.shared
+                .play(&mut self.shared.queue(), frames, |_, _| {});
         }
     }
 
-    /// Pauses or plays the output, and says why the device refused to play.
+    fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Relaxed)
+    }
+
+    /// Pauses or plays the output, and returns whether the device did not refuse to play. One that did is lost.
     ///
     /// The paused flag alone silences the output, so a device that cannot pause, or that is not running yet or again, as after its buffer ran dry, keeps the sound off all the same; pausing it too only spares the callbacks.
-    pub(crate) fn set_paused(&self, paused: bool) -> Result<(), String> {
+    pub(crate) fn set_paused(&mut self, paused: bool) -> bool {
         let prev = self.shared.paused.swap(paused, Ordering::Relaxed);
-        if prev != paused
-            && let Some(stream) = &self.stream
-        {
-            if paused {
-                stream.pause().or_note("pause the audio device");
-            } else {
-                stream.play().map_err(|err| err.to_string())?;
-            }
+        let Some(stream) = self.stream.as_ref().filter(|_| prev != paused) else {
+            return true;
+        };
+        if paused {
+            stream.pause().or_note("pause the audio device");
+            return true;
         }
-        Ok(())
+        let Err(err) = stream.play() else {
+            return true;
+        };
+        self.warning = Some(refused(&err));
+        self.stream = None;
+        self.shared.lost.store(true, Ordering::Relaxed);
+        false
     }
 
     pub(crate) fn set_volume(&self, volume: f32) {
@@ -230,33 +303,80 @@ impl AudioOut {
         self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
-    pub(crate) fn set_clock(&self, media_sec: f64, speed: f64) {
-        self.shared
-            .clock_base_bits
-            .store(media_sec.to_bits(), Ordering::Relaxed);
-        self.shared
-            .speed_bits
-            .store(speed.to_bits(), Ordering::Relaxed);
-        self.shared.played_frames.store(0, Ordering::Relaxed);
+    fn clear(&mut self) {
+        // The device moves the cursor of the tap with the queue locked.
+        let mut queue = self.shared.queue();
+        queue.frames.clear();
+        self.end = self.shared.tap.write_cursor();
     }
 
-    pub(crate) fn clock_seconds(&self) -> f64 {
-        let base = f64::from_bits(self.shared.clock_base_bits.load(Ordering::Relaxed));
-        let speed = f64::from_bits(self.shared.speed_bits.load(Ordering::Relaxed));
-        let played = self.shared.played_frames.load(Ordering::Relaxed);
-        base + (played as f64 / f64::from(self.shared.sample_rate)) * speed
+    /// Empties the queue, and sets the clock to `time` of the source, from which it counts at `speed`.
+    pub(crate) fn restart(&mut self, time: f64, speed: f64) {
+        self.clear();
+        self.stretches.clear();
+        self.stretches.push_back(Stretch {
+            from: self.end,
+            time,
+            speed,
+        });
+    }
+
+    /// Counts at `speed` once what is queued and `pending` frames more, which still play at the old speed, are over.
+    pub(crate) fn change_speed(&mut self, pending: usize, speed: f64) {
+        let from = self.end + pending as u64;
+        let time = self.time_at(from);
+        while self.stretches.back().is_some_and(|s| s.from >= from) {
+            self.stretches.pop_back();
+        }
+        self.stretches.push_back(Stretch { from, time, speed });
+        let played = self.shared.tap.write_cursor();
+        while self.stretches.get(1).is_some_and(|s| s.from <= played) {
+            self.stretches.pop_front();
+        }
+    }
+
+    fn time_at(&self, frame: u64) -> f64 {
+        let stretch = self.stretches.iter().rev().find(|s| s.from <= frame);
+        stretch.or(self.stretches.front()).map_or(0.0, |s| {
+            let seconds = frame.saturating_sub(s.from) as f64 / f64::from(self.sample_rate());
+            s.time + seconds * s.speed
+        })
+    }
+
+    /// The time of the source that plays now, which moves on with time rather than by the blocks of the device. Paused, it stays at the end of the last block.
+    pub(crate) fn clock(&self) -> f64 {
+        self.time_at(if self.is_paused() {
+            self.shared.tap.write_cursor()
+        } else {
+            self.shared.tap.end_at(Instant::now())
+        })
+    }
+
+    /// The time of the source where the queue ends.
+    pub(crate) fn queued_to(&self) -> f64 {
+        self.time_at(self.end)
     }
 }
 
-fn open_cpal() -> Result<(Arc<Shared>, Stream), String> {
-    let host = cpal::default_host();
+fn refused(err: &cpal::Error) -> String {
+    format!("play on the audio device: {err}")
+}
+
+/// Opens the default output device for what `shared` queues: at `rate` where it takes that, or else at its own.
+fn open_cpal(shared: &Arc<Shared>, rate: Option<u32>) -> Result<Stream, String> {
+    // `cpal::default_host` panics where the sound system cannot start, as ALSA without its configuration.
+    let host = cpal::ALL_HOSTS
+        .first()
+        .ok_or_else(|| "no audio system".to_string())
+        .and_then(|&id| {
+            cpal::host_from_id(id).map_err(|err| format!("open the audio system: {err}"))
+        })?;
     let device = host
         .default_output_device()
         .ok_or_else(|| "no audio output device".to_string())?;
     let default = device
         .default_output_config()
         .map_err(|err| format!("audio device config: {err}"))?;
-    let sample_rate = default.sample_rate();
     let channels = default.channels().max(1);
     let preferred_buffer = match *default.buffer_size() {
         SupportedBufferSize::Range { min, max } => {
@@ -264,14 +384,23 @@ fn open_cpal() -> Result<(Arc<Shared>, Stream), String> {
         }
         SupportedBufferSize::Unknown => BufferSize::Fixed(TARGET_BUFFER_FRAMES),
     };
-    let shared = Arc::new(Shared::new(sample_rate));
-    let build = |buffer_size: BufferSize| -> Result<Stream, String> {
+    let build = |sample_rate: u32, buffer_size: BufferSize| -> Result<Stream, String> {
         let config = StreamConfig {
             channels,
             sample_rate,
             buffer_size,
         };
-        let err_fn = |err| eprintln!("E audio: {err}");
+        let errors = shared.clone();
+        let err_fn = move |err: cpal::Error| {
+            eprintln!("E audio: {err}");
+            // After any other error, the device may never ask for sound again, and the clock would stop with it.
+            if !matches!(
+                err.kind(),
+                ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+            ) {
+                errors.lost.store(true, Ordering::Relaxed);
+            }
+        };
         let ch = usize::from(channels);
         let s = shared.clone();
         match default.sample_format() {
@@ -297,9 +426,18 @@ fn open_cpal() -> Result<(Arc<Shared>, Stream), String> {
         }
         .map_err(|err| format!("open audio stream: {err}"))
     };
-    let stream = build(preferred_buffer).or_else(|_| build(BufferSize::Default))?;
     // Nothing to pause: `cpal` calls back only from the first `play`, which `set_paused(false)` makes, and the paused flag silences the output until then. ALSA refuses to pause a stream that has not started, with EBADFD.
-    Ok((shared, stream))
+    let open =
+        |rate: u32| build(rate, preferred_buffer).or_else(|_| build(rate, BufferSize::Default));
+    if let Some(rate) = rate
+        && let Ok(stream) = open(rate)
+    {
+        return Ok(stream);
+    }
+    let own = default.sample_rate();
+    let stream = open(own)?;
+    shared.tap.set_rate(own);
+    Ok(stream)
 }
 
 #[cfg(test)]

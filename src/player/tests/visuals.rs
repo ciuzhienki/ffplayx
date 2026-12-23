@@ -19,11 +19,8 @@ fn draw_sized(p: Player, frame_ms: Option<f64>, (width, height): (u32, u32)) {
             width,
             height,
             screen_height: 1080,
-            show_video: false,
-            prefer_yuv: false,
-            last_video_seq: 0,
-            page_ms: None,
             frame_ms,
+            ..FrameQuery::default()
         });
     }
 }

@@ -12,6 +12,9 @@ pub struct TestMedia {
 }
 
 impl TestMedia {
+    /// The `luma` of the first frame of [`TestMedia::gray_ramp`].
+    pub const GRAY: u8 = 16;
+
     /// Makes an empty folder named after `name` and this process, as each test runs in a process of its own.
     pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("ffplayx-{name}-{}", std::process::id()));
@@ -87,6 +90,70 @@ impl TestMedia {
         }
         args.extend(["-c:v", "libvpx", "-b:v", "100k", "-g", "20", "-keyint_min", "20", path_str(&path)]);
         ffmpeg(&args);
+        path
+    }
+
+    /// Makes a `Matroska` video of 3 s at 10 frames a second whose tone ends after 1 s.
+    #[rustfmt::skip]
+    pub fn short_sound(&self, file: &str) -> PathBuf {
+        let path = self.path(file);
+        ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:d=3", "-f", "lavfi", "-i", "sine=f=500:d=1",
+            "-c:v", "libvpx", "-b:v", "100k", "-c:a", "libopus", path_str(&path),
+        ]);
+        path
+    }
+
+    /// Makes an MP4 video of 3 s at 60 frames a second, whose picture and tone take turns of 0.9 s in the file, as some cameras write them.
+    #[rustfmt::skip]
+    pub fn coarsely_interleaved(&self, file: &str) -> PathBuf {
+        let path = self.path(file);
+        ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=size=64x48:rate=60:d=3", "-f", "lavfi", "-i", "sine=f=500:d=3",
+            "-c:v", "libvpx-vp9", "-b:v", "100k", "-c:a", "libopus", "-chunk_duration", "900000", path_str(&path),
+        ]);
+        path
+    }
+
+    /// Makes a `Matroska` video of 4 s at 10 frames a second whose tone falls silent from 1 s to 3 s, without packets.
+    #[rustfmt::skip]
+    pub fn sound_with_a_gap(&self, file: &str) -> PathBuf {
+        let path = self.path(file);
+        ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:d=4", "-f", "lavfi", "-i", "sine=f=500:d=4",
+            "-af", "aselect='not(between(t,1,3))'", "-c:v", "libvpx", "-b:v", "100k", "-c:a", "libopus", path_str(&path),
+        ]);
+        path
+    }
+
+    /// Makes an MP4 video of 1 s, 64x48 pixels that are seen twice as wide as high, whose upper left quarter is white. As a phone does for one taken upright, it notes a turn by `degrees` counterclockwise.
+    #[rustfmt::skip]
+    pub fn turned_video(&self, file: &str, degrees: i32) -> PathBuf {
+        let (flat, path) = (self.path("flat.mp4"), self.path(file));
+        ffmpeg(&[
+            "-f", "lavfi", "-i", "color=c=black:s=64x48:r=10:d=1,drawbox=w=32:h=24:color=white:t=fill,setsar=2",
+            "-c:v", "libvpx-vp9", "-b:v", "200k", path_str(&flat),
+        ]);
+        ffmpeg(&["-display_rotation", &degrees.to_string(), "-i", path_str(&flat), "-c", "copy", path_str(&path)]);
+        path
+    }
+
+    /// Makes a `Matroska` video of `seconds` at 25 frames a second whose only key frame is the first, with a tone. Each frame is a flat gray, 1 brighter than the one before, which [`TestMedia::GRAY`] starts.
+    pub fn gray_ramp(&self, file: &str, seconds: u32) -> PathBuf {
+        self.gray_ramp_from(file, seconds, 0)
+    }
+
+    /// Makes a video as [`TestMedia::gray_ramp`] does, whose timestamps start at `start` seconds, as those of a recorded broadcast do.
+    #[rustfmt::skip]
+    pub fn gray_ramp_from(&self, file: &str, seconds: u32, start: u32) -> PathBuf {
+        let path = self.path(file);
+        let gray = format!("color=c=black:s=64x48:r=25:d={seconds},format=yuv420p,geq=lum={}+N:cb=128:cr=128", Self::GRAY);
+        let tone = format!("sine=f=500:d={seconds}");
+        ffmpeg(&[
+            "-f", "lavfi", "-i", &gray, "-f", "lavfi", "-i", &tone,
+            "-c:v", "libvpx", "-b:v", "1M", "-qmax", "20", "-g", "9999", "-c:a", "libopus",
+            "-output_ts_offset", &start.to_string(), path_str(&path),
+        ]);
         path
     }
 }

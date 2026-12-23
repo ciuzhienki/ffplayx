@@ -88,7 +88,6 @@
 	"bit depth": "ビット深度",
 	"bitrate": "ビットレート",
 	"cannot close the picture-in-picture window": "ピクチャー・イン・ピクチャーのウィンドウを閉じられません",
-	"cannot draw the visuals: {reason}": "ビジュアルを描画できません：{reason}",
 	"cannot export: {reason}": "書き出せません：{reason}",
 	"cannot import the playlist: {reason}": "プレイリストを読み込めません：{reason}",
 	"cannot keep the player for offline use: {reason}": "オフライン用にプレーヤーを保存できません：{reason}",

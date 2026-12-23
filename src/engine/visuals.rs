@@ -1,12 +1,13 @@
 //! Visual layers and scaled video frames rendered in Rust and packed into binary payloads for the desktop web view's canvases.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::viz::{Blend, Layer, LayerStats, Rdft, Stage, Visualizer, wait_ms_until};
+use crate::viz::{Blend, Layer, LayerStats, Rdft, Stage, Visualizer, draw_until_ms, wait_ms_until};
 
 use super::audio::SampleTap;
+use super::shape::Shape;
 
 mod tick;
 use super::payload::{FRAME_KIND_VISUALS, pack_bars_layer, pack_rects_layer};
@@ -15,8 +16,19 @@ use tick::Tick;
 
 #[derive(Default)]
 struct VideoPicture {
-    seq: u64,
+    /// What the page has yet to get; empty once it did.
     payload: Vec<u8>,
+    /// How the picture was drawn last, or `None` without one.
+    view: Option<View>,
+}
+
+/// How the page gets a picture of `shape` whose frames measure `source`: in planes for WebGL or else in RGBA, scaled to `size`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct View {
+    pub(super) yuv: bool,
+    pub(super) size: (u32, u32),
+    shape: Shape,
+    source: (u32, u32),
 }
 
 #[derive(Default)]
@@ -31,13 +43,21 @@ struct LayersState {
 pub(crate) struct VisualHost {
     origin: Instant,
     video: Mutex<VideoPicture>,
-    video_seq: AtomicU64,
     next_video_due_us: AtomicU64,
     target_w: AtomicU32,
     target_h: AtomicU32,
     screen_h: AtomicU32,
     wants_video: AtomicBool,
     prefer_yuv: AtomicBool,
+    /// Whether the page has the newest picture: one of [`NOTHING`], [`SHOWN`], [`STALE`], and [`ASKED`].
+    picture: AtomicU8,
+    /// Until when the page may draw, from its last request in view. A minimized window may stop asking entirely.
+    draw_until_ms: AtomicU64,
+    /// Until when the decoder keeps up with the clock, so that the picture is there at once.
+    picture_until_ms: AtomicU64,
+    /// Until when the page counts as asking for pictures, and as in view.
+    watched_until_ms: AtomicU64,
+    seen_until_ms: AtomicU64,
     layers: Mutex<LayersState>,
     /// Microseconds from the last request for visuals until the next period is due, by the clock of its ticks, or `NOT_DUE` when none is.
     due_us: AtomicU64,
@@ -45,24 +65,45 @@ pub(crate) struct VisualHost {
 
 const NOT_DUE: u64 = u64::MAX;
 
+/// No picture was due yet.
+const NOTHING: u8 = 0;
+/// The page has the newest picture, or finds it with its next request.
+const SHOWN: u8 = 1;
+/// Playback went on without drawing, as nobody watched.
+const STALE: u8 = 2;
+/// The picture is being drawn for the page, which waits for it.
+const ASKED: u8 = 3;
+
+/// How long after its last request the page still gets each picture, in milliseconds. It asks for the next one within 250 ms.
+const WATCHED_MS: u64 = 1000;
+
+/// How long after its last request in view the window counts as seen.
+const SEEN_MS: u64 = 2000;
+
+/// How long the decoder still keeps up while the page shows visuals instead, so that switching back and forth shows the picture at once.
+const LINGER_MS: u64 = 3000;
+
 impl VisualHost {
     pub(crate) fn new() -> Self {
         Self {
             origin: Instant::now(),
             video: Mutex::new(VideoPicture::default()),
-            video_seq: AtomicU64::new(0),
             next_video_due_us: AtomicU64::new(0),
             target_w: AtomicU32::new(1280),
             target_h: AtomicU32::new(720),
             screen_h: AtomicU32::new(0),
             wants_video: AtomicBool::new(true),
             prefer_yuv: AtomicBool::new(true),
+            picture: AtomicU8::new(NOTHING),
+            draw_until_ms: AtomicU64::new(draw_until_ms(0, f64::NAN)),
+            picture_until_ms: AtomicU64::new(draw_until_ms(0, f64::NAN)),
+            watched_until_ms: AtomicU64::new(WATCHED_MS),
+            seen_until_ms: AtomicU64::new(SEEN_MS),
             layers: Mutex::new(LayersState::default()),
             due_us: AtomicU64::new(NOT_DUE),
         }
     }
 
-    /// Returns the most recent screen height reported by the monitor or webview, in CSS pixels.
     /// The seconds of a column, and how many display frames it spans once locked to them.
     pub(crate) fn column(&self) -> (f64, Option<u32>) {
         self.layers
@@ -78,6 +119,7 @@ impl VisualHost {
         (due != NOT_DUE).then(|| due as f64 / 1000.0)
     }
 
+    /// Returns the most recent screen height reported by the monitor or webview, in CSS pixels.
     pub(crate) fn screen_height(&self) -> Option<u32> {
         let h = self.screen_h.load(Ordering::Relaxed);
         (h > 0).then_some(h)
@@ -102,8 +144,63 @@ impl VisualHost {
         }
     }
 
+    fn now_ms(&self) -> u64 {
+        self.origin.elapsed().as_millis() as u64
+    }
+
+    fn is_before(&self, until_ms: &AtomicU64) -> bool {
+        self.now_ms() < until_ms.load(Ordering::Relaxed)
+    }
+
+    /// Whether the page showed the picture when it last asked.
     pub(crate) fn wants_video(&self) -> bool {
         self.wants_video.load(Ordering::Relaxed)
+    }
+
+    /// Notes a request of the page, and returns whether it may draw, `duration` being the length of the track.
+    pub(crate) fn request_draw(&self, query: &FrameQuery, duration: f64) -> bool {
+        let now = self.now_ms();
+        if !query.hidden {
+            self.draw_until_ms
+                .store(draw_until_ms(now, duration), Ordering::Relaxed);
+            self.seen_until_ms.store(now + SEEN_MS, Ordering::Relaxed);
+        }
+        let until = self.draw_until_ms.load(Ordering::Relaxed);
+        if now >= until {
+            self.due_us.store(NOT_DUE, Ordering::Relaxed);
+            return false;
+        }
+        if query.show_video {
+            self.picture_until_ms.store(until, Ordering::Relaxed);
+            self.watched_until_ms
+                .store(now + WATCHED_MS, Ordering::Relaxed);
+        } else {
+            self.picture_until_ms
+                .fetch_min(now + LINGER_MS, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Lets the decoder start on a new source at once, unless the page may no longer draw.
+    pub(crate) fn wake_picture(&self) {
+        let until = self.draw_until_ms.load(Ordering::Relaxed);
+        self.picture_until_ms
+            .fetch_max((self.now_ms() + LINGER_MS).min(until), Ordering::Relaxed);
+    }
+
+    /// Whether the decoder keeps up with the clock: the picture is seen, or was not long ago.
+    pub(crate) fn picture_awake(&self) -> bool {
+        self.is_before(&self.picture_until_ms)
+    }
+
+    /// Whether the page asks for pictures, which are then drawn as they come due.
+    pub(crate) fn is_watched(&self) -> bool {
+        self.is_before(&self.watched_until_ms)
+    }
+
+    /// Whether the window is in view, as far as its page asks for frames.
+    pub(crate) fn is_seen(&self) -> bool {
+        self.is_before(&self.seen_until_ms)
     }
 
     pub(crate) fn prefer_yuv(&self) -> bool {
@@ -118,22 +215,81 @@ impl VisualHost {
         )
     }
 
-    pub(crate) fn next_video_seq(&self) -> u64 {
-        self.video_seq.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    pub(crate) fn publish_video_payload(&self, seq: u64, payload: Vec<u8>) {
-        if let Ok(mut pic) = self.video.lock() {
-            pic.seq = seq;
-            pic.payload = payload;
+    /// How the page wants a picture of `shape` whose frames measure `source`.
+    pub(super) fn view(&self, shape: Shape, source: (u32, u32)) -> View {
+        let yuv = self.prefer_yuv();
+        let (width, height) = shape.scaled(source.0, source.1, self.target_video_size());
+        let size = if yuv {
+            // Colors come for two by two pixels.
+            ((width & !1).max(2), (height & !1).max(2))
+        } else {
+            (width, height)
+        };
+        View {
+            yuv,
+            size,
+            shape,
+            source,
         }
     }
 
+    /// Hands the page a picture, drawn as `view` says, in place of one that it has yet to get.
+    pub(super) fn publish_video(&self, view: View, payload: Vec<u8>) {
+        if let Ok(mut pic) = self.video.lock() {
+            *pic = VideoPicture {
+                payload,
+                view: Some(view),
+            };
+        }
+        self.picture.store(SHOWN, Ordering::Relaxed);
+    }
+
+    /// Forgets the picture, as there is none to draw.
     pub(crate) fn clear_video(&self) {
         self.set_next_video_due(None);
-        if let Ok(mut pic) = self.video.lock() {
-            pic.payload.clear();
+        self.drop_payload();
+        self.picture.store(NOTHING, Ordering::Relaxed);
+    }
+
+    /// Notes that playback goes on without drawing.
+    pub(crate) fn pass_over_video(&self) {
+        // A page that already waits for a picture goes on waiting. Any other finds no old one, but asks for the one of then.
+        if self.picture.fetch_max(STALE, Ordering::Relaxed) < STALE {
+            self.drop_payload();
         }
+    }
+
+    fn drop_payload(&self) {
+        if let Ok(mut pic) = self.video.lock() {
+            pic.payload = Vec::new();
+        }
+    }
+
+    /// Keeps the page waiting for a picture that is about to be drawn.
+    pub(crate) fn expect_video(&self) {
+        self.picture.store(ASKED, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_drawing_video(&self) -> bool {
+        self.picture.load(Ordering::Relaxed) == ASKED
+    }
+
+    /// Whether the picture must be drawn for `query`, which found none: playback went on without drawing, the canvas lost its picture, or, with nothing to come while paused, it changed its size or its format.
+    pub(crate) fn needs_video(&self, query: &FrameQuery, playing: bool) -> bool {
+        let changed = || {
+            let view = self.video.lock().ok().and_then(|pic| pic.view);
+            view.is_some_and(|v| v != self.view(v.shape, v.source))
+        };
+        let needed = query.show_video
+            && match self.picture.load(Ordering::Relaxed) {
+                STALE => true,
+                SHOWN => query.repaint || !playing && changed(),
+                _ => false,
+            };
+        if needed {
+            self.expect_video();
+        }
+        needed
     }
 
     pub(crate) fn set_next_video_due(&self, remaining_secs: Option<f64>) {
@@ -198,30 +354,27 @@ impl VisualHost {
         playing: bool,
         tap: &SampleTap,
     ) -> (Option<Vec<u8>>, u32) {
-        if query.width > 0 && query.height > 0 {
-            self.target_w.store(query.width, Ordering::Relaxed);
-            self.target_h.store(query.height, Ordering::Relaxed);
-        }
         if query.screen_height > 0 {
             self.set_screen_height(query.screen_height);
         }
         self.wants_video.store(query.show_video, Ordering::Relaxed);
-        self.prefer_yuv.store(query.prefer_yuv, Ordering::Relaxed);
-        if query.show_video {
-            self.due_us.store(NOT_DUE, Ordering::Relaxed);
-            let payload = self.video_payload(query.last_video_seq);
-            let wait = if playing { self.video_wait_ms() } else { 0 };
-            return (payload, wait);
+        if !query.show_video {
+            return self.visuals_payload(query, playing, tap);
         }
-        self.visuals_payload(query, playing, tap)
+        if query.width > 0 && query.height > 0 {
+            self.target_w.store(query.width, Ordering::Relaxed);
+            self.target_h.store(query.height, Ordering::Relaxed);
+        }
+        self.prefer_yuv.store(query.prefer_yuv, Ordering::Relaxed);
+        self.due_us.store(NOT_DUE, Ordering::Relaxed);
+        let wait = if playing { self.video_wait_ms() } else { 0 };
+        (self.video_payload(), wait)
     }
 
-    fn video_payload(&self, last_seq: u64) -> Option<Vec<u8>> {
+    /// Takes the picture for the page, once.
+    fn video_payload(&self) -> Option<Vec<u8>> {
         let mut pic = self.video.lock().ok()?;
-        if pic.seq == 0 || pic.seq == last_seq || pic.payload.is_empty() {
-            return None;
-        }
-        Some(std::mem::take(&mut pic.payload))
+        Some(std::mem::take(&mut pic.payload)).filter(|payload| !payload.is_empty())
     }
 
     fn visuals_payload(
@@ -236,6 +389,10 @@ impl VisualHost {
             return (None, 0);
         };
         let state = &mut *state;
+        if query.repaint {
+            state.stage.repaint();
+            state.last_tick = None;
+        }
         let elapsed = if playing {
             // The animation frames of the page come once per refresh of the display, where a request reaches the engine a little earlier or later each time.
             let tick = query

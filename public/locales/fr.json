@@ -88,7 +88,6 @@
 	"bit depth": "profondeur de bits",
 	"bitrate": "débit",
 	"cannot close the picture-in-picture window": "impossible de fermer la fenêtre image dans l’image",
-	"cannot draw the visuals: {reason}": "impossible de dessiner les visualisations : {reason}",
 	"cannot export: {reason}": "exportation impossible : {reason}",
 	"cannot import the playlist: {reason}": "impossible d’importer la liste de lecture : {reason}",
 	"cannot keep the player for offline use: {reason}": "impossible de garder le lecteur pour une utilisation hors ligne : {reason}",

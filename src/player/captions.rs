@@ -180,10 +180,7 @@ impl Player {
     #[cfg(feature = "desktop")]
     pub(super) fn add_subtitle(self, id: u64, label: String, file: LocalFile, chosen: bool) {
         spawn_forever(async move {
-            let name = file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| file.to_string_lossy().into_owned());
+            let name = file_label(&file);
             let vtt = read_text(&file)
                 .await
                 .and_then(|text| subtitle::to_webvtt(&name, &text));
@@ -195,10 +192,7 @@ impl Player {
     pub(super) fn add_attached_subtitle(self, id: u64, attached: AttachedSubtitle) {
         match attached {
             AttachedSubtitle::File(path) => {
-                let label = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let label = file_label(&path);
                 self.add_subtitle(id, label, path, false);
             }
             AttachedSubtitle::Text { name, body } => {

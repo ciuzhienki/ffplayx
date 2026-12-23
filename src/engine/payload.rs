@@ -2,9 +2,10 @@
 
 use ffmpeg_next as ffmpeg;
 
+use super::shape::{Colors, turn_pixels, turned};
 use crate::viz::{BarSlice, Blend, Frame, Rect};
 
-/// Payload kind byte signaling that playback is paused or stopped so the webview can park its loop.
+/// The web view can stop drawing until the window shows or the player wakes it.
 pub const FRAME_KIND_IDLE: u8 = 0;
 /// Payload kind byte for a scaled RGBA video frame (2D canvas fallback).
 pub const FRAME_KIND_VIDEO: u8 = 1;
@@ -16,50 +17,66 @@ pub const LAYER_MODE_RECTS: u8 = 0;
 pub const LAYER_MODE_BARS_OPAQUE: u8 = 1;
 pub const LAYER_MODE_BARS_OVERLAY: u8 = 2;
 
-pub(crate) fn pack_yuv420p_payload(
-    seq: u64,
-    frame: &ffmpeg::frame::Video,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let cw = w / 2;
-    let ch = h / 2;
-    let bt709 = match frame.color_space() {
-        ffmpeg::color::Space::BT709 => true,
-        ffmpeg::color::Space::Unspecified => height >= 720,
-        _ => false,
-    };
-    let full_range = frame.color_range() == ffmpeg::color::Range::JPEG;
-    let flags = u8::from(bt709) | (u8::from(full_range) << 1);
-    let mut out = Vec::with_capacity(18 + w * h + 2 * cw * ch);
-    out.push(FRAME_KIND_VIDEO_YUV);
-    out.extend_from_slice(&seq.to_le_bytes());
+/// How many bytes come before the pixels of a picture: its kind, its width and height, and what the numbers of its planes mean.
+pub(super) const VIDEO_HEADER: usize = 10;
+
+fn video_header(kind: u8, (width, height): (u32, u32), flags: u8, bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(VIDEO_HEADER + bytes);
+    out.push(kind);
     out.extend_from_slice(&width.to_le_bytes());
     out.extend_from_slice(&height.to_le_bytes());
     out.push(flags);
+    out
+}
+
+/// Packs the planes of `frame`, `size` large, with what their numbers mean; the page turns them clockwise by `turns` quarters as it draws them.
+pub(super) fn pack_yuv420p_payload(
+    frame: &ffmpeg::frame::Video,
+    size: (u32, u32),
+    colors: Colors,
+    turns: u8,
+) -> Vec<u8> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let flags = u8::from(colors.bt709) | (u8::from(colors.full) << 1) | (turns << 2);
+    let mut out = video_header(FRAME_KIND_VIDEO_YUV, size, flags, w * h + 2 * cw * ch);
     copy_plane(&mut out, frame.data(0), frame.stride(0), w, h);
     copy_plane(&mut out, frame.data(1), frame.stride(1), cw, ch);
     copy_plane(&mut out, frame.data(2), frame.stride(2), cw, ch);
     out
 }
 
-pub(crate) fn pack_rgba_payload(
-    seq: u64,
+/// Packs the pixels of `frame`, `size` large, turned clockwise by `turns` quarters.
+pub(super) fn pack_rgba_payload(
     frame: &ffmpeg::frame::Video,
-    width: u32,
-    height: u32,
+    size: (u32, u32),
+    turns: u8,
 ) -> Vec<u8> {
-    let row_bytes = (width as usize) * 4;
-    let rows = height as usize;
-    let mut out = Vec::with_capacity(17 + row_bytes * rows);
-    out.push(FRAME_KIND_VIDEO);
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&width.to_le_bytes());
-    out.extend_from_slice(&height.to_le_bytes());
-    copy_plane(&mut out, frame.data(0), frame.stride(0), row_bytes, rows);
+    let bytes = 4 * size.0 as usize * size.1 as usize;
+    let mut out = video_header(FRAME_KIND_VIDEO, turned(size, turns), 0, bytes);
+    append_pixels(&mut out, frame, size, turns);
     out
+}
+
+/// Adds the pixels of `frame`, `size` large with 4 bytes each, to `out`: without the padding of their rows, and turned clockwise by `turns` quarters.
+pub(super) fn append_pixels(
+    out: &mut Vec<u8>,
+    frame: &ffmpeg::frame::Video,
+    size: (u32, u32),
+    turns: u8,
+) {
+    let (row_bytes, rows) = (size.0 as usize * 4, size.1 as usize);
+    let mut packed = Vec::new();
+    let dst = if turns == 0 {
+        &mut *out
+    } else {
+        packed.reserve(row_bytes * rows);
+        &mut packed
+    };
+    copy_plane(dst, frame.data(0), frame.stride(0), row_bytes, rows);
+    if turns != 0 {
+        out.extend_from_slice(&turn_pixels(&packed, size, turns));
+    }
 }
 
 fn copy_plane(dst: &mut Vec<u8>, data: &[u8], stride: usize, row_bytes: usize, rows: usize) {
@@ -150,20 +167,6 @@ pub(crate) fn pack_rects_layer(
     }
 }
 
-/// Scales `(src_w, src_h)` to fit inside `(max_w, max_h)` without enlarging, keeping aspect ratio.
-pub(crate) fn fit_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-    if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 {
-        return (src_w.max(1), src_h.max(1));
-    }
-    if src_w <= max_w && src_h <= max_h {
-        return (src_w, src_h);
-    }
-    let scale = (f64::from(max_w) / f64::from(src_w)).min(f64::from(max_h) / f64::from(src_h));
-    let w = (f64::from(src_w) * scale).round().max(2.0) as u32;
-    let h = (f64::from(src_h) * scale).round().max(2.0) as u32;
-    (w, h)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,39 +190,36 @@ mod tests {
     }
 
     #[test]
-    fn fit_size_scales_down_and_never_upscales() {
-        assert_eq!(fit_size(640, 480, 1280, 720), (640, 480));
-        assert_eq!(fit_size(3840, 2160, 1280, 720), (1280, 720));
-        assert_eq!(fit_size(1920, 1080, 800, 800), (800, 450));
-        assert_eq!(fit_size(0, 0, 800, 800), (1, 1));
-    }
-
-    #[test]
     fn yuv_payload_packs_the_planes_without_their_padding() {
-        let mut frame = numbered(Pixel::YUV420P, 6, 4);
+        let frame = numbered(Pixel::YUV420P, 6, 4);
         assert!(frame.stride(0) > 6, "the test needs padded rows");
-        let out = pack_yuv420p_payload(7, &frame, 6, 4);
+        let mut colors = Colors::of(&frame);
+        let out = pack_yuv420p_payload(&frame, (6, 4), colors, 0);
         assert_eq!(out[0], FRAME_KIND_VIDEO_YUV);
-        assert_eq!(u64::from_le_bytes(out[1..9].try_into().unwrap()), 7);
-        assert_eq!((u32_at(&out, 9), u32_at(&out, 13)), (6, 4));
-        assert_eq!(out[17], 0, "small, unspecified, limited range: BT.601");
-        let luma = &out[18..18 + 24];
+        assert_eq!((u32_at(&out, 1), u32_at(&out, 5)), (6, 4));
+        assert_eq!(out[9], 0, "small, unspecified, limited range: BT.601");
+        let (luma, chroma) = out[VIDEO_HEADER..].split_at(24);
         assert_eq!(luma, [[0; 6], [1; 6], [2; 6], [3; 6]].concat());
-        let chroma = &out[42..];
         assert_eq!(chroma, [16, 16, 16, 17, 17, 17, 32, 32, 32, 33, 33, 33]);
 
-        frame.set_color_space(ffmpeg::color::Space::BT709);
-        frame.set_color_range(ffmpeg::color::Range::JPEG);
-        assert_eq!(pack_yuv420p_payload(7, &frame, 6, 4)[17], 0b11);
+        (colors.bt709, colors.full) = (true, true);
+        let turned = pack_yuv420p_payload(&frame, (6, 4), colors, 3);
+        assert_eq!(turned[9], 0b1111, "the page turns it");
+        assert_eq!(turned[VIDEO_HEADER..], out[VIDEO_HEADER..]);
     }
 
     #[test]
     fn rgba_payload_packs_rows_of_four_bytes_a_pixel() {
         let frame = numbered(Pixel::RGBA, 3, 2);
-        let out = pack_rgba_payload(1, &frame, 3, 2);
+        let out = pack_rgba_payload(&frame, (3, 2), 0);
         assert_eq!(out[0], FRAME_KIND_VIDEO);
-        assert_eq!((u32_at(&out, 9), u32_at(&out, 13)), (3, 2));
-        assert_eq!(&out[17..], [[0; 12], [1; 12]].concat());
+        assert_eq!((u32_at(&out, 1), u32_at(&out, 5)), (3, 2));
+        assert_eq!(&out[VIDEO_HEADER..], [[0; 12], [1; 12]].concat());
+
+        // Turned clockwise, the lower row comes first.
+        let out = pack_rgba_payload(&frame, (3, 2), 1);
+        assert_eq!((u32_at(&out, 1), u32_at(&out, 5)), (2, 3));
+        assert_eq!(&out[VIDEO_HEADER..], [[1; 4], [0; 4]].concat().repeat(3));
     }
 
     #[test]

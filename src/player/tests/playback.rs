@@ -316,3 +316,85 @@ fn a_finished_playlist_keeps_its_last_entry_for_a_seek_or_a_step_back() {
         (*p.position.peek() - 0.5).abs() < 0.2
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_minimized_window_advances_the_playlist_without_rendering() {
+    let h = Harness::minimized();
+    let first = h.media.tone("1.wav", 0.35);
+    let second = h.media.tone("2.wav", 0.35);
+    let third = h.media.tone("3.wav", 3.0);
+    h.add(vec![first, second, third]);
+
+    h.run_minimized_until("the third track plays without any DOM updates", |p| {
+        p.playlist.peek().position() == 2 && ready(p) && p.live_position() > 0.1
+    });
+    h.act(|p| assert!(!*p.paused.peek()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_minimized_window_keeps_looping_between_a_and_b() {
+    let h = Harness::minimized();
+    h.add(vec![h.media.tone("loop.wav", 8.0)]);
+    h.run_minimized_until("tone ready", ready);
+    h.act(|p| {
+        p.seek_to(0.1);
+        p.cycle_ab_loop();
+        p.seek_to(0.9);
+        p.cycle_ab_loop();
+    });
+    h.run_minimized_until("playback approaches B", |p| p.live_position() > 0.65);
+    h.run_minimized_until("playback returns to A", |p| p.live_position() < 0.4);
+    h.act(|p| assert!(!*p.paused.peek()));
+}
+
+#[test]
+fn a_loop_whose_end_is_the_end_of_the_track_goes_on() {
+    let mut h = Harness::new();
+    let tone = h.media.tone("tone.wav", 1.5);
+    h.add(vec![tone]);
+    h.run_until("tone ready", ready);
+    // B past the end, so that the track ends before playback reaches it.
+    h.act(|mut p| {
+        p.ab_loop.set(Some(crate::player::AbLoop {
+            start: 0.5,
+            end: Some(9.0),
+        }));
+    });
+    let seq = h.act(|p| *p.active_seq.peek());
+    for _ in 0..2 {
+        h.run_until("playback nears the end", |p| p.live_position() >= 1.3);
+        h.run_until("the loop starts over", |p| {
+            (0.4..1.2).contains(&p.live_position())
+        });
+    }
+    h.act(|p| {
+        assert_eq!(*p.active_seq.peek(), seq, "the track was loaded again");
+        assert!(p.ab_loop.peek().is_some() && !*p.paused.peek());
+    });
+}
+
+#[test]
+fn a_frame_step_after_a_pause_shows_the_next_frame_and_back() {
+    let mut h = Harness::new();
+    let clip = h.media.clip("clip.mkv");
+    h.add(vec![clip]);
+    h.run_until("clip ready", |p| ready(p) && *p.has_picture.peek());
+    let step = h.act(|p| p.frame_step.peek().unwrap());
+    h.run_until("a frame shows", |p| {
+        p.shown_frame().is_some_and(|t| t > 0.2)
+    });
+    h.act(|p| p.pause());
+    let settled = |p: Player| *p.paused.peek() && p.shown_frame().is_some();
+    h.run_until("the pause is done", settled);
+    let first = h.act(|p| p.shown_frame().unwrap());
+    for (forward, frames) in [(true, 1.0), (true, 2.0), (false, 1.0), (false, 0.0)] {
+        h.act(|p| p.step_frame(forward));
+        let due = first + frames * step;
+        h.run_until("the step shows its frame", |p| {
+            p.shown_frame()
+                .is_some_and(|t| (t - due).abs() < step / 4.0)
+        });
+    }
+}

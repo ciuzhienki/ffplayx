@@ -48,6 +48,8 @@ ffmpeg -nostdin -hide_banner -loglevel error \
   -filter_complex "[0][1]amerge=inputs=2" -ac 2 "$WORK/tone-1.wav"
 # Shuffle picks the first track at random, so both playlist entries carry the same tone.
 cp "$WORK/tone-1.wav" "$WORK/tone-2.wav"
+# A short first track lets the background test run through a track change.
+ffmpeg -nostdin -hide_banner -loglevel error -i "$WORK/tone-1.wav" -t 1.5 "$WORK/short.wav"
 # A folder to drop, with two tracks and a playlist that names one of them, which adding the folder leaves alone.
 mkdir "$WORK/album"
 cp "$WORK/tone-1.wav" "$WORK/album/tone-3.wav"

@@ -204,6 +204,14 @@ impl<T> Stage<T> {
         self.cadence.reset();
     }
 
+    /// Send the current picture again after a canvas missed updates. Preserve the timeline and paused pictures, and start timing from the next frame.
+    pub(crate) fn repaint(&mut self) {
+        for layer in &mut self.layers {
+            layer.blend = None;
+        }
+        self.cadence.reset();
+    }
+
     pub fn set_reference_height(&mut self, height: Option<u32>) {
         for layer in &mut self.layers {
             layer.visualizer.set_reference_height(height);

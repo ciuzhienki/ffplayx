@@ -58,7 +58,7 @@ pub(crate) fn App() -> Element {
     #[cfg(feature = "desktop")]
     {
         desktop::use_frame_handler(player);
-        use_future(move || player.poll_engine());
+        player.use_engine_poll();
         use_hook(move || {
             if let Some(text) = crash::last_crash() {
                 player.warn(text);
@@ -144,10 +144,7 @@ pub(crate) fn App() -> Element {
                         .and_then(|transfer| transfer.get_data("text/uri-list").ok())
                         .unwrap_or_default();
                     if entries.is_empty() && !links.is_empty() {
-                        // A link dragged from a page; the list puts each on its own line.
-                        for link in links.lines().filter(|l| !l.starts_with('#')) {
-                            player.add_url(link);
-                        }
+                        player.add_links(&links);
                     } else if entries.is_empty() {
                         player.add_files(event.data_transfer().files());
                     } else {
@@ -160,9 +157,7 @@ pub(crate) fn App() -> Element {
                     if !files.is_empty() {
                         player.add_files(files);
                     } else if let Some(links) = event.data_transfer().get_data("text/uri-list") {
-                        for link in links.lines().filter(|l| !l.starts_with('#')) {
-                            player.add_url(link);
-                        }
+                        player.add_links(&links);
                     }
                 }
             },

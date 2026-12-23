@@ -205,6 +205,35 @@ fn tags_and_covers_are_read_and_subtitle_files_join_what_plays() {
 }
 
 #[test]
+fn only_the_cover_that_shows_is_kept_and_the_next_track_brings_its_own() {
+    let mut h = Harness::new();
+    let songs = ["a.flac", "b.flac"].map(|name| h.media.tagged_flac(name));
+    let tone = h.media.tone("c.wav", 1.0);
+    h.add([songs.to_vec(), vec![tone]].concat());
+    h.run_until("all tags are read", |p| {
+        p.playlist.peek().items().all(|e| e.meta().is_some())
+    });
+    let ids = h.act(|p| {
+        let list = p.playlist.peek();
+        assert!(list.items().all(|e| e.meta().unwrap().cover.is_none()));
+        list.items().map(|e| e.id).collect::<Vec<_>>()
+    });
+    for (position, id) in [(1, ids[1]), (0, ids[0])] {
+        h.act(|p| p.jump(position));
+        h.run_until("the cover of the track shows", |p| {
+            p.cover.peek().as_ref().map(|(id, _)| *id) == Some(id)
+        });
+        let kept = h.act(|p| p.cover_data.peek().lock().unwrap().as_ref().map(|c| c.0));
+        assert_eq!(kept, Some(id));
+    }
+    h.act(|p| p.jump(2));
+    h.act(|p| {
+        assert!(p.cover.peek().is_none(), "a track without a cover");
+        assert!(p.cover_data.peek().lock().unwrap().is_none());
+    });
+}
+
+#[test]
 fn a_web_address_is_added_once_and_skipped_when_it_cannot_open() {
     let mut h = Harness::new();
     h.act(|p| {

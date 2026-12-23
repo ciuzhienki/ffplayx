@@ -12,6 +12,7 @@ pub struct Snapshot {
     pub position: f64,
     pub duration: f64,
     pub has_picture: bool,
+    /// The width and height at which the picture is seen, unscaled.
     pub video_size: Option<(u32, u32)>,
     pub video_queue_len: usize,
     pub audio_queued_frames: usize,
@@ -19,6 +20,8 @@ pub struct Snapshot {
     pub audio_stream: Option<usize>,
     /// The time between two frames of the picture, in seconds; `None` without a picture, or when the video does not give its frame rate.
     pub frame_step: Option<f64>,
+    /// The time of the frame of the picture that shows, in seconds.
+    pub shown: Option<f64>,
     pub active_cues: Vec<(usize, String)>,
     /// How many frames of the picture were passed over, late, since the source opened.
     pub frames_dropped: u64,
@@ -49,6 +52,7 @@ impl Default for Snapshot {
             contents: Contents::default(),
             audio_stream: None,
             frame_step: None,
+            shown: None,
             active_cues: Vec::new(),
             frames_dropped: 0,
             av_diff: None,
@@ -61,6 +65,21 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn playing(&self) -> bool {
+        self.ready && !self.paused && !self.ended
+    }
+
+    /// Forgets the source for that of the load `seq`, but nothing that concerns more than one source.
+    pub(super) fn reset(&mut self, seq: u64) {
+        *self = Self {
+            track_seq: seq,
+            warnings: std::mem::take(&mut self.warnings),
+            audio_warning: self.audio_warning.take(),
+            handled: self.handled,
+            ..Self::default()
+        };
+    }
+
     /// A cue usually spans hundreds of decoding steps. Keep its storage until it disappears.
     pub(super) fn show_cues<'a>(&mut self, cues: impl IntoIterator<Item = (usize, &'a str)>) {
         let mut count = 0;
@@ -82,6 +101,27 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_source_keeps_only_what_concerns_all_of_them() {
+        let mut snap = Snapshot {
+            track_seq: 1,
+            ready: true,
+            paused: false,
+            position: 7.0,
+            warnings: vec![(1, Warning::NoSound("broken".into()))],
+            audio_warning: Some("no device".into()),
+            handled: 5,
+            ..Snapshot::default()
+        };
+        snap.reset(2);
+        assert_eq!((snap.track_seq, snap.handled), (2, 5));
+        assert!(!snap.playing() && snap.position == 0.0 && snap.duration.is_nan());
+        assert_eq!(
+            (snap.warnings.len(), snap.audio_warning.is_some()),
+            (1, true)
+        );
+    }
 
     #[test]
     fn unchanged_cues_keep_their_storage_and_ended_cues_leave() {

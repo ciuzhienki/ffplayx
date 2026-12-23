@@ -5,12 +5,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 
+use ffmpeg::Packet;
 use ffmpeg::format::context::Input;
-use ffmpeg::{Discard, Packet};
 use ffmpeg_next as ffmpeg;
 
-use super::media::{OpenedMedia, SubStream};
-use super::subtitles::{self, EmbeddedCue, EmbeddedTrack};
+use super::media::{OpenedMedia, SubStream, read_only, seek_input, start_of};
+use super::subtitles::{EmbeddedCue, EmbeddedTrack};
 use crate::noted::OrNote;
 
 /// The reading thread of a source; it stops once this is dropped.
@@ -97,6 +97,7 @@ impl Drop for SubtitleAhead {
 
 struct Reader {
     input: Input,
+    start: f64,
     decoders: HashMap<usize, SubStream>,
     /// The time of the newest packet read, in seconds.
     read_to: f64,
@@ -106,26 +107,18 @@ struct Reader {
 impl Reader {
     fn open(source: &str, wanted: &[usize]) -> Option<Self> {
         let mut input = ffmpeg::format::input(&source).ok()?;
-        let mut decoders = HashMap::new();
-        for index in 0..input.nb_streams() as usize {
-            let Some(mut stream) = input.stream_mut(index) else {
-                continue;
-            };
-            if !wanted.contains(&index) {
-                // SAFETY: the stream belongs to `input`, which outlives this write.
-                unsafe { (*stream.as_mut_ptr()).discard = Discard::All.into() };
-                continue;
-            }
-            let time_base = stream.time_base();
-            if let Ok(context) =
-                ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-                && let Ok(decoder) = context.decoder().subtitle()
-            {
-                decoders.insert(index, SubStream { time_base, decoder });
-            }
-        }
+        let start = start_of(&input);
+        let decoders: HashMap<_, _> = wanted
+            .iter()
+            .filter_map(|&index| {
+                let stream = SubStream::open(&input.stream(index)?, start).ok()?;
+                Some((index, stream))
+            })
+            .collect();
+        read_only(&mut input, |index| decoders.contains_key(&index));
         (!decoders.is_empty()).then_some(Self {
             input,
+            start,
             decoders,
             read_to: f64::NEG_INFINITY,
             eof: false,
@@ -168,13 +161,9 @@ impl Reader {
     }
 
     fn seek(&mut self, to: f64) {
-        let ts = (to.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
-        if self.input.seek(ts, ..ts).is_err() {
-            // The cues then come as playback reads them.
-            self.input
-                .seek(ts, ts..)
-                .or_note("seek the subtitles read ahead");
-        }
+        // Without it, the cues come as playback reads them.
+        seek_input(&mut self.input, self.start, to.max(0.0))
+            .or_note("seek the subtitles read ahead");
         for sub in self.decoders.values_mut() {
             sub.decoder.flush();
         }
@@ -188,14 +177,11 @@ impl Reader {
             self.eof = true;
             return None;
         }
-        let index = packet.stream();
-        let sub = self.decoders.get_mut(&index)?;
+        let stream = self.decoders.get_mut(&packet.stream())?;
         if let Some(pts) = packet.pts() {
-            let tb = sub.time_base;
-            self.read_to =
-                pts as f64 * f64::from(tb.numerator()) / f64::from(tb.denominator().max(1));
+            self.read_to = stream.timing.at(pts);
         }
-        subtitles::decode_packet(&mut sub.decoder, &packet, index, sub.time_base)
+        stream.cue(&packet)
     }
 }
 

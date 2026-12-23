@@ -3,7 +3,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::prelude::{Accessor, ItemKey};
 use lofty::probe::Probe;
 
@@ -28,8 +28,9 @@ pub struct Meta {
     pub bitrate: Option<u32>,
     /// The length in seconds.
     pub duration: Option<f64>,
-    /// The front cover, or else the first picture.
+    /// The front cover, or else the first picture. Only what shows it keeps it: the entries of a playlist would hold as many pictures of megabytes as they are, and tell in `has_cover` that the file has one to read again.
     pub cover: Option<Cover>,
+    pub has_cover: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +40,53 @@ pub struct Cover {
 }
 
 impl Meta {
+    /// Takes the tags and the properties that `lofty` read.
+    pub fn of(file: &TaggedFile) -> Self {
+        let properties = file.properties();
+        let duration = properties.duration().as_secs_f64();
+        let mut meta = Meta {
+            format: Some(format!("{:?}", file.file_type()).to_uppercase()),
+            sample_rate: properties.sample_rate(),
+            bit_depth: properties.bit_depth(),
+            channels: properties.channels(),
+            bitrate: properties.audio_bitrate().or(properties.overall_bitrate()),
+            duration: (duration > 0.0).then_some(duration),
+            ..Meta::default()
+        };
+        if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+            let text = |value: Option<std::borrow::Cow<'_, str>>| {
+                value
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            meta.title = text(tag.title());
+            meta.artist = text(tag.artist());
+            meta.album = text(tag.album());
+            meta.album_artist = tag
+                .get_string(ItemKey::AlbumArtist)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            meta.track = tag.track().map(|n| (n, tag.track_total()));
+            meta.disc = tag.disk().map(|n| (n, tag.disk_total()));
+            meta.date = tag.date().map(|d| d.to_string());
+            meta.genre = text(tag.genre());
+            meta.comment = text(tag.comment());
+            let pictures = tag.pictures();
+            let cover = pictures
+                .iter()
+                .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
+                .or_else(|| pictures.first());
+            meta.cover = cover.map(|p| Cover {
+                mime: p
+                    .mime_type()
+                    .map_or("image/jpeg", |m| m.as_str())
+                    .to_string(),
+                data: p.data().to_vec(),
+            });
+        }
+        meta
+    }
+
     pub fn display_name(&self) -> Option<String> {
         let title = self.title.as_deref()?;
         Some(match self.artist.as_deref() {
@@ -76,49 +124,7 @@ pub fn parse(reader: &mut Sparse) -> Result<Meta, Failure> {
         (Ok(None), None) => return Err(Failure::Unsupported),
         (Err(err), None) => return Err(Failure::Broken(err)),
     };
-    let properties = file.properties();
-    let duration = properties.duration().as_secs_f64();
-    let mut meta = Meta {
-        format: Some(format!("{:?}", file.file_type()).to_uppercase()),
-        sample_rate: properties.sample_rate(),
-        bit_depth: properties.bit_depth(),
-        channels: properties.channels(),
-        bitrate: properties.audio_bitrate().or(properties.overall_bitrate()),
-        duration: (duration > 0.0).then_some(duration),
-        ..Meta::default()
-    };
-    if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-        let text = |value: Option<std::borrow::Cow<'_, str>>| {
-            value
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
-        meta.title = text(tag.title());
-        meta.artist = text(tag.artist());
-        meta.album = text(tag.album());
-        meta.album_artist = tag
-            .get_string(ItemKey::AlbumArtist)
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-        meta.track = tag.track().map(|n| (n, tag.track_total()));
-        meta.disc = tag.disk().map(|n| (n, tag.disk_total()));
-        meta.date = tag.date().map(|d| d.to_string());
-        meta.genre = text(tag.genre());
-        meta.comment = text(tag.comment());
-        let pictures = tag.pictures();
-        let cover = pictures
-            .iter()
-            .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
-            .or_else(|| pictures.first());
-        meta.cover = cover.map(|p| Cover {
-            mime: p
-                .mime_type()
-                .map_or("image/jpeg", |m| m.as_str())
-                .to_string(),
-            data: p.data().to_vec(),
-        });
-    }
-    Ok(meta)
+    Ok(Meta::of(&file))
 }
 
 /// A file of a known size of which only some parts are loaded. Reading a part that is not loaded fails and records where, so the caller can load it and parse again.

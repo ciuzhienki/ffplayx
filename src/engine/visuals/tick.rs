@@ -23,14 +23,19 @@ impl Tick {
 }
 
 /// What the page asks for on an animation frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct FrameQuery {
     pub width: u32,
     pub height: u32,
     pub screen_height: u32,
+    /// The page shows the picture, rather than the visuals.
     pub show_video: bool,
+    /// The picture can come in planes, which the page converts with WebGL.
     pub prefer_yuv: bool,
-    pub last_video_seq: u64,
+    /// A hidden window may still receive animation frames on some desktops.
+    pub hidden: bool,
+    /// The canvas may have missed an incremental update, so send the whole picture.
+    pub repaint: bool,
     /// The time of the animation frame that asks, in milliseconds of the page's clock, or `None` where the page does not say.
     pub page_ms: Option<f64>,
     /// The frame of the display in milliseconds, as the page estimates it, which columns lock to, or `None` while it has no steady one.

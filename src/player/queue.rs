@@ -115,7 +115,8 @@ impl Player {
         }
         self.has_picture.set(false);
         self.sync_layers();
-        self.cover.set(None);
+        self.hide_cover();
+        self.cover_asked.set(None);
         self.position.set(0.0);
         self.duration.set(f64::NAN);
     }

@@ -16,8 +16,15 @@ use crate::cli::Launch;
 use crate::keys::{self, KeyPress};
 use crate::player::Player;
 
-/// The scripts that the web view runs: the canvas renderer, which pulls `/ffplayx/frame` on each animation frame and needs the constant `K` of the payload kinds and layer modes; the key bridge, which needs the constant `KEYS`; and the debug overlay.
-const CANVAS_JS: &str = include_str!("../assets/js/desktop-canvas.js");
+mod platform;
+
+/// The scripts that the web view runs: what applies the DOM edits while no frames come; the canvas renderer, in three parts, which pulls `/ffplayx/frame` on each animation frame and needs the constant `K` of the payload kinds and layer modes; and the key bridge, which needs the constant `KEYS`.
+const EDITS_JS: &str = include_str!("../assets/js/desktop-edits.js");
+const CANVAS_JS: &str = concat!(
+    include_str!("../assets/js/desktop-paint.js"),
+    include_str!("../assets/js/desktop-gl.js"),
+    include_str!("../assets/js/desktop-canvas.js"),
+);
 const KEYS_JS: &str = include_str!("../assets/js/desktop-keys.js");
 
 /// Startup CLI arguments passed from `main` into `App`.
@@ -64,11 +71,17 @@ pub fn window_config() -> Config {
 }
 
 pub fn use_frame_handler(player: Player) {
+    let window = dioxus::desktop::window().window.clone();
     use_asset_handler("ffplayx", move |request, responder| {
         let uri = request.uri();
         let query = uri.query().unwrap_or_default();
         match uri.path() {
-            "/ffplayx/frame" => respond(responder, frame_response(player, query)),
+            "/ffplayx/frame" => {
+                let mut frame = parse_frame_query(query);
+                // GTK can report a minimized window before WebKit hides the page.
+                frame.hidden |= window.is_minimized();
+                respond(responder, frame_response(player, frame));
+            }
             "/ffplayx/preview" => {
                 let engine = player.engine.peek().clone();
                 let query = query.to_owned();
@@ -84,15 +97,13 @@ pub fn use_frame_handler(player: Player) {
 type Answer = Result<Response<Vec<u8>>, dioxus::desktop::wry::http::Error>;
 
 /// The next frame that the page draws: its payload, a single byte that says the engine idles, or nothing yet, with the milliseconds until the next one when the engine knows them.
-fn frame_response(player: Player, query: &str) -> Answer {
-    let query = parse_frame_query(query);
-    let (payload, idle, wait_ms, due_ms) = match player.engine.peek().as_ref() {
+fn frame_response(player: Player, query: FrameQuery) -> Answer {
+    let (payload, wait_ms, due_ms) = match player.engine.peek().as_ref() {
         Some(e) => {
             let (p, wait_ms) = e.next_frame(query);
-            let idle = p.is_none() && !e.is_playing();
-            (p, idle, wait_ms, e.visuals_due_ms())
+            (p, wait_ms, e.visuals_due_ms())
         }
-        None => (None, true, 0, None),
+        None => (Some(vec![FRAME_KIND_IDLE]), 0, None),
     };
     let with_wait = |mut builder: dioxus::desktop::wry::http::response::Builder| {
         if wait_ms > 0 {
@@ -112,11 +123,6 @@ fn frame_response(player: Player, query: &str) -> Answer {
                 .header("Cache-Control", "no-store"),
         )
         .body(bytes),
-        None if idle => Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "application/octet-stream")
-            .header("Cache-Control", "no-store")
-            .body(vec![FRAME_KIND_IDLE]),
         None => with_wait(
             Response::builder()
                 .status(StatusCode::NO_CONTENT)
@@ -181,9 +187,12 @@ fn respond(responder: dioxus::desktop::RequestAsyncResponder, resp: Answer) {
 
 pub fn use_desktop_bridge(player: Player, mut wake: impl FnMut() + Copy + 'static) {
     #[cfg(target_os = "linux")]
-    use_hook(unlock_high_refresh_rate);
+    use_hook(platform::unlock_high_refresh_rate);
+    #[cfg(windows)]
+    platform::use_hidden_page_while_minimized();
 
     use_effect(move || {
+        let _ = document::eval(EDITS_JS);
         let script = format!(
             "const K = {{ frameIdle: {FRAME_KIND_IDLE}, frameVideo: {FRAME_KIND_VIDEO}, \
              frameVideoYuv: {FRAME_KIND_VIDEO_YUV}, frameVisuals: {FRAME_KIND_VISUALS}, \
@@ -213,63 +222,6 @@ pub fn use_desktop_bridge(player: Player, mut wake: impl FnMut() + Copy + 'stati
             }
         }
     });
-}
-
-#[cfg(target_os = "linux")]
-fn unlock_high_refresh_rate() {
-    use std::ffi::{c_char, c_int, c_void};
-
-    use dioxus::desktop::wry::WebViewExtUnix;
-    use webkit2gtk::WebViewExt;
-    use webkit2gtk::glib::translate::ToGlibPtr;
-
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-
-    let Some(settings) = dioxus::desktop::window().webview.webview().settings() else {
-        return;
-    };
-    let settings_ptr: *mut webkit2gtk::ffi::WebKitSettings = settings.to_glib_none().0;
-    if settings_ptr.is_null() {
-        return;
-    }
-
-    // WebKitGTK 2.42+ enables `PreferPageRenderingUpdatesNear60FPSEnabled` by default, dividing 120/144 Hz monitors down to 60/72 Hz. Resolve the feature API dynamically via `dlsym` so older WebKitGTK builds still load cleanly without missing symbols.
-    unsafe {
-        let get_all = dlsym(
-            std::ptr::null_mut(),
-            c"webkit_settings_get_all_features".as_ptr(),
-        );
-        let list_find = dlsym(std::ptr::null_mut(), c"webkit_feature_list_find".as_ptr());
-        let set_enabled = dlsym(
-            std::ptr::null_mut(),
-            c"webkit_settings_set_feature_enabled".as_ptr(),
-        );
-        let list_unref = dlsym(std::ptr::null_mut(), c"webkit_feature_list_unref".as_ptr());
-        if get_all.is_null() || list_find.is_null() || set_enabled.is_null() || list_unref.is_null()
-        {
-            return;
-        }
-        let get_all: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(get_all);
-        let list_find: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void =
-            std::mem::transmute(list_find);
-        let set_enabled: unsafe extern "C" fn(
-            *mut webkit2gtk::ffi::WebKitSettings,
-            *mut c_void,
-            c_int,
-        ) = std::mem::transmute(set_enabled);
-        let list_unref: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(list_unref);
-
-        let features = get_all();
-        if !features.is_null() {
-            let feat = list_find(features, c"PreferPageRenderingUpdatesNear60FPS".as_ptr());
-            if !feat.is_null() {
-                set_enabled(settings_ptr, feat, 0);
-            }
-            list_unref(features);
-        }
-    }
 }
 
 /// Invisible border strips that start native window resizing for the desktop window.
@@ -326,16 +278,7 @@ fn parse_preview_query(query: &str) -> (u64, f64) {
 }
 
 fn parse_frame_query(query: &str) -> FrameQuery {
-    let mut out = FrameQuery {
-        width: 0,
-        height: 0,
-        screen_height: 0,
-        show_video: false,
-        prefer_yuv: false,
-        last_video_seq: 0,
-        page_ms: None,
-        frame_ms: None,
-    };
+    let mut out = FrameQuery::default();
     for part in query.split('&') {
         let Some((k, v)) = part.split_once('=') else {
             continue;
@@ -346,7 +289,8 @@ fn parse_frame_query(query: &str) -> FrameQuery {
             "sh" => out.screen_height = v.parse().unwrap_or(0),
             "video" => out.show_video = v == "1",
             "yuv" => out.prefer_yuv = v == "1",
-            "vseq" => out.last_video_seq = v.parse().unwrap_or(0),
+            "hidden" => out.hidden = v == "1",
+            "repaint" => out.repaint = v == "1",
             "t" => out.page_ms = v.parse().ok().filter(|ms: &f64| ms.is_finite()),
             "fi" => out.frame_ms = v.parse().ok().filter(|ms: &f64| ms.is_finite()),
             _ => {}
@@ -362,21 +306,40 @@ mod tests {
     #[test]
     fn the_page_asks_for_frames_and_previews_in_its_query() {
         let query = parse_frame_query(
-            "w=640&h=360&sh=1440&video=1&yuv=0&vseq=7&t=1234.5&fi=6.944&junk&x=1&w2=3",
+            "w=640&h=360&sh=1440&video=1&yuv=0&t=1234.5&fi=6.944&hidden=1&repaint=1&junk&x=1&w2=3",
         );
         assert_eq!(
             (query.width, query.height, query.screen_height),
             (640, 360, 1440)
         );
         assert!(query.show_video && !query.prefer_yuv);
-        assert_eq!(query.last_video_seq, 7);
+        assert!(query.hidden && query.repaint);
         assert_eq!(query.page_ms, Some(1234.5));
         assert_eq!(query.frame_ms, Some(6.944));
         let empty = parse_frame_query("w=wide&video=yes&t=NaN");
         assert!(empty.width == 0 && !empty.show_video && empty.page_ms.is_none());
+        assert!(!empty.hidden && !empty.repaint);
 
         assert_eq!(parse_preview_query("seq=3&t=1500"), (3, 1.5));
         assert_eq!(parse_preview_query("t=soon&seq"), (0, 0.0));
+    }
+
+    /// `desktop-edits.js` replaces the first of these methods of the interpreter with the others. If an update of `Dioxus` renames one, playback would stall out of view.
+    #[test]
+    fn the_interpreter_has_the_methods_that_apply_edits() {
+        for method in [
+            "rafEdits(",
+            "enqueueBytes(",
+            "flushQueuedBytes(",
+            "markEditsFinished(",
+        ] {
+            assert!(
+                dioxus_interpreter_js::NATIVE_JS.contains(method),
+                "{method}"
+            );
+            let name = method.trim_end_matches('(');
+            assert!(EDITS_JS.contains(name), "{name}");
+        }
     }
 
     #[test]
@@ -385,7 +348,9 @@ mod tests {
 
         let mut h = Harness::new();
         // Before anything plays, the engine idles, and there is nothing else to show.
-        let idle = h.act(|p| frame_response(p, "w=64&h=48")).unwrap();
+        let idle = h
+            .act(|p| frame_response(p, parse_frame_query("w=64&h=48")))
+            .unwrap();
         assert_eq!(idle.status(), StatusCode::OK);
         assert_eq!(idle.body(), &[FRAME_KIND_IDLE]);
         let none = preview_response(None, "seq=1&t=0").unwrap();
@@ -398,7 +363,7 @@ mod tests {
         let clip = h.media.clip("clip.mkv");
         h.add(vec![clip]);
         h.run_until("a picture to draw", |p| {
-            let answer = frame_response(p, "w=64&h=48&video=1").unwrap();
+            let answer = frame_response(p, parse_frame_query("w=64&h=48&video=1")).unwrap();
             answer.headers().get("X-Due-Ms").is_none()
                 && answer.status() == StatusCode::OK
                 && answer.body().first() != Some(&FRAME_KIND_IDLE)
@@ -440,14 +405,16 @@ mod tests {
             header.to_str().unwrap().parse::<f64>().unwrap()
         };
         // The first request starts the clock of the page, a whole period before the first draw.
-        let first = h.act(|p| frame_response(p, "w=320&h=180&t=1000")).unwrap();
+        let ask = |t| {
+            h.act(|p| frame_response(p, parse_frame_query(&format!("w=320&h=180&t={t}"))))
+                .unwrap()
+        };
+        let first = ask(1000.0);
         assert_eq!(due(&first), 20.0);
-        let early = h
-            .act(|p| frame_response(p, "w=320&h=180&t=1016.5"))
-            .unwrap();
+        let early = ask(1016.5);
         assert_eq!(early.status(), StatusCode::NO_CONTENT);
         assert_eq!(due(&early), 3.5);
-        let drawn = h.act(|p| frame_response(p, "w=320&h=180&t=1033")).unwrap();
+        let drawn = ask(1033.0);
         assert_eq!(drawn.status(), StatusCode::OK);
         assert_eq!(due(&drawn), 7.0);
     }

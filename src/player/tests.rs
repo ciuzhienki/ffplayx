@@ -51,6 +51,14 @@ impl Harness {
 
     /// Starts a player under `view`.
     pub(crate) fn showing(view: fn() -> Element) -> Self {
+        let harness = Self::mount(view);
+        harness.act(|player| {
+            spawn(player.poll_engine());
+        });
+        harness
+    }
+
+    fn mount(view: fn() -> Element) -> Self {
         let media = TestMedia::new("player");
         // SAFETY: `cargo nextest` runs each test in a process of its own, before any other thread reads the environment.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", media.path("config")) };
@@ -74,9 +82,31 @@ impl Harness {
             let engine = Engine::start().unwrap();
             engine.set_muted(true);
             player.engine.set(Some(Arc::new(engine)));
-            spawn(player.poll_engine());
         });
         harness
+    }
+
+    #[cfg(target_os = "linux")]
+    fn minimized() -> Self {
+        Self::mount(|| {
+            let player = use_context::<Player>();
+            player.use_engine_poll();
+            rsx! { "{player.position}" }
+        })
+    }
+
+    /// WebKit has stopped acknowledging edits. Only the native main loop runs.
+    #[cfg(target_os = "linux")]
+    fn run_minimized_until(&self, what: &str, done: impl Fn(Player) -> bool) {
+        let context = gio::glib::MainContext::default();
+        let _entered = self.runtime.enter();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.act(&done) {
+            assert!(Instant::now() < deadline, "{what}");
+            context.iteration(false);
+            self.runtime
+                .block_on(tokio::time::sleep(Duration::from_millis(10)));
+        }
     }
 
     /// Runs `action` on the player in the scope of the app.

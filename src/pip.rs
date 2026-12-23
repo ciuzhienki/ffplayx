@@ -413,6 +413,11 @@ fn build(player: Player, window: &Window) -> Result<PipWindow, JsValue> {
     )?;
     let closed = window.clone();
     listen(
+        &document,
+        "visibilitychange",
+        Box::new(move |_| player.wake_scope()),
+    )?;
+    listen(
         window,
         "pagehide",
         Box::new(move |_| player.closed_pip(&closed)),

@@ -1,46 +1,47 @@
 //! Opening a media source: its streams, their decoders, and the per-source playback state.
 
-use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::collections::HashMap;
 
+use ffmpeg::ffi;
+use ffmpeg::format::context::Input;
 use ffmpeg::format::stream::Disposition;
 use ffmpeg::media::Type;
-use ffmpeg::software::scaling::Flags;
-use ffmpeg::{Rational, frame};
+use ffmpeg::{Discard, Packet};
 use ffmpeg_next as ffmpeg;
 
+use super::line::Timing;
 use super::problems::{Failure, Wanted, Warning, open_input};
-use super::scale::VideoScaler;
+use super::shape::picture_stream;
+use super::sound::AudioStream;
+use super::sub_ahead::same_cue;
 use super::subtitles::{self, EmbeddedCue, EmbeddedTrack};
-use super::tempo::AudioFilter;
+use super::video::VideoStream;
+
+/// The unit in which FFmpeg counts the time of a whole source.
+const TIME_BASE: f64 = ffi::AV_TIME_BASE as f64;
 
 pub(super) struct OpenedMedia {
     pub(super) seq: u64,
     pub(super) source: String,
     /// The text subtitle streams, which [`super::sub_ahead`] reads ahead.
     pub(super) subtitle_tracks: Vec<EmbeddedTrack>,
-    /// How many decoded frames of the picture were passed over, late, since the source opened.
+    /// How many frames of the picture were passed over, late, since the source opened.
     pub(super) frames_dropped: u64,
     /// The time of the frame shown last less the clock, in seconds, as FFplay shows `A-V`.
     pub(super) av_diff: Option<f64>,
-    pub(super) input: ffmpeg::format::context::Input,
+    pub(super) input: Input,
+    /// The timestamp that all times of the source count from, in seconds.
+    pub(super) start: f64,
     pub(super) audio: Option<AudioStream>,
     pub(super) video: Option<VideoStream>,
     pub(super) subtitles: HashMap<usize, SubStream>,
     pub(super) duration: f64,
     pub(super) eof: bool,
-    pub(super) pending_audio: Vec<f32>,
-    pub(super) pending_offset: usize,
-    pub(super) video_queue: VecDeque<(f64, frame::Video)>,
     pub(super) cues: Vec<EmbeddedCue>,
-    pub(super) clock_anchored: bool,
-    /// Where an exact seek goes, so what is decoded before it is dropped; `None` after a fast seek, which plays from its key frame.
+    /// Whether the clock runs, as it does once the first sound and picture since opening or seeking are there.
+    pub(super) started: bool,
+    /// Where an exact seek goes, until playback starts there; `None` after a fast seek, which plays from its key frame.
     pub(super) seek_target: Option<f64>,
-    /// How many frames of decoded sound are still before the target of an exact seek.
-    pub(super) skip_audio_frames: usize,
-    /// Wall clock anchor for video-only files without an audio stream.
-    pub(super) video_clock_base: f64,
-    pub(super) video_clock_since: Instant,
     /// Whether the player heard that the sound cannot be made, which it hears once.
     pub(super) sound_failed: bool,
 }
@@ -72,60 +73,69 @@ pub struct Chapter {
     pub title: String,
 }
 
-pub(super) struct AudioStream {
-    pub(super) index: usize,
-    pub(super) time_base: Rational,
-    pub(super) decoder: ffmpeg::decoder::Audio,
-    pub(super) filter: Option<AudioFilter>,
-}
-
-pub(super) struct VideoStream {
-    pub(super) index: usize,
-    pub(super) time_base: Rational,
-    /// The time between two frames; 1/30 s when the stream does not give its rate.
-    pub(super) frame_step: f64,
-    /// Whether the stream gives its frame rate, which `frame_step` then follows.
-    pub(super) rate_known: bool,
-    pub(super) last_pts: f64,
-    pub(super) decoder: ffmpeg::decoder::Video,
-    pub(super) scaler: VideoScaler,
-    pub(super) native_size: (u32, u32),
-}
-
 pub(super) struct SubStream {
-    pub(super) time_base: Rational,
+    pub(super) timing: Timing,
     pub(super) decoder: ffmpeg::decoder::Subtitle,
 }
 
-pub(super) fn open_audio(
-    input: &ffmpeg::format::context::Input,
-    index: usize,
-) -> Result<AudioStream, String> {
-    let stream = input
-        .stream(index)
-        .ok_or_else(|| format!("no stream {index}"))?;
-    let ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-        .map_err(|err| err.to_string())?;
-    let decoder = ctx.decoder().audio().map_err(|err| err.to_string())?;
-    Ok(AudioStream {
-        index,
-        time_base: stream.time_base(),
-        decoder,
-        filter: None,
-    })
+impl SubStream {
+    /// Opens the decoder of the subtitle `stream`, whose source starts at `start`.
+    pub(super) fn open(stream: &ffmpeg::Stream<'_>, start: f64) -> Result<Self, ffmpeg::Error> {
+        let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())?
+            .decoder()
+            .subtitle()?;
+        let timing = Timing::new(stream.time_base(), start);
+        Ok(Self { timing, decoder })
+    }
+
+    pub(super) fn cue(&mut self, packet: &Packet) -> Option<EmbeddedCue> {
+        subtitles::decode_packet(&mut self.decoder, packet, self.timing)
+    }
 }
 
-fn source_info(input: &ffmpeg::format::context::Input) -> SourceInfo {
+/// Returns the timestamp at which `input` starts, in seconds, if it gives one.
+fn raw_start(input: &Input) -> Option<f64> {
     // SAFETY: reads a field of the format context that `input` owns.
     let start = unsafe { (*input.as_ptr()).start_time };
+    (start != ffi::AV_NOPTS_VALUE).then(|| start as f64 / TIME_BASE)
+}
+
+/// Returns the timestamp that the times of `input` count from. One before zero is the lead-in of a codec, which does not play.
+pub(super) fn start_of(input: &Input) -> f64 {
+    raw_start(input).unwrap_or(0.0).max(0.0)
+}
+
+/// Has `input` read the `wanted` streams only. It then skips the others in the file, and a web stream in several qualities fetches just the one that plays.
+pub(super) fn read_only(input: &mut Input, wanted: impl Fn(usize) -> bool) {
+    for index in 0..input.nb_streams() as usize {
+        let discard = if wanted(index) {
+            Discard::Default
+        } else {
+            Discard::All
+        };
+        if let Some(mut stream) = input.stream_mut(index) {
+            // SAFETY: the stream belongs to `input`, which outlives this write.
+            unsafe { (*stream.as_mut_ptr()).discard = discard.into() };
+        }
+    }
+}
+
+/// Returns `time` in a source that starts at `start` as FFmpeg counts it.
+fn timestamp(start: f64, time: f64) -> i64 {
+    ((time + start) * TIME_BASE) as i64
+}
+
+/// Moves `input`, which starts at `start`, to the key frame at or before `time`, or else after it.
+pub(super) fn seek_input(input: &mut Input, start: f64, time: f64) -> Result<(), ffmpeg::Error> {
+    let ts = timestamp(start, time);
+    input.seek(ts, ..ts).or_else(|_| input.seek(ts, ts..))
+}
+
+fn source_info(input: &Input) -> SourceInfo {
     SourceInfo {
         format: input.format().name().to_string(),
         bitrate: u64::try_from(input.bit_rate()).ok().filter(|&b| b > 0),
-        start: if start == ffmpeg::ffi::AV_NOPTS_VALUE {
-            0.0
-        } else {
-            start as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)
-        },
+        start: raw_start(input).unwrap_or(0.0),
         streams: input.streams().map(|s| stream_line(&s)).collect(),
     }
 }
@@ -167,7 +177,7 @@ fn codec_text(stream: &ffmpeg::Stream<'_>) -> String {
     let mut text = [0 as std::ffi::c_char; 512];
     // SAFETY: `avcodec_string` writes a terminated string of at most `text.len()` bytes, and reads the codec context, which lives until the end of this function.
     unsafe {
-        ffmpeg::ffi::avcodec_string(
+        ffi::avcodec_string(
             text.as_mut_ptr(),
             text.len() as std::ffi::c_int,
             context.as_mut_ptr(),
@@ -179,24 +189,42 @@ fn codec_text(stream: &ffmpeg::Stream<'_>) -> String {
     .into_owned()
 }
 
-fn chapters(input: &ffmpeg::format::context::Input) -> Vec<Chapter> {
+fn chapters(input: &Input, start: f64) -> Vec<Chapter> {
     input
         .chapters()
-        .filter_map(|chapter| {
-            let start = chapter.start() as f64 * tb_sec(chapter.time_base());
+        .map(|chapter| {
             let title = chapter
                 .metadata()
                 .get("title")
                 .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .unwrap_or_default();
-            start.is_finite().then_some(Chapter {
-                start: start.max(0.0),
+                .unwrap_or_default()
+                .to_string();
+            let timing = Timing::new(chapter.time_base(), start);
+            Chapter {
+                start: timing.at(chapter.start()).max(0.0),
                 title,
-            })
+            }
         })
         .collect()
+}
+
+/// Returns the audio stream to play: as FFplay chooses it, one that belongs to the stream `with`, such as those of one channel of a broadcast.
+fn best_audio(input: &Input, with: Option<usize>) -> Option<ffmpeg::Stream<'_>> {
+    let with = with.and_then(|index| i32::try_from(index).ok());
+    // SAFETY: it reads the streams of the context, which `input` owns.
+    let index = unsafe {
+        ffi::av_find_best_stream(
+            input.as_ptr().cast_mut(),
+            Type::Audio.into(),
+            -1,
+            with.unwrap_or(-1),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| input.stream(index))
 }
 
 pub(super) fn open_media(
@@ -205,53 +233,25 @@ pub(super) fn open_media(
     wanted: &Wanted,
 ) -> Result<(OpenedMedia, Contents, Vec<Warning>), Failure> {
     let input = open_input(source, wanted, seq)?;
+    let start = start_of(&input);
     let mut warnings = Vec::new();
-    let duration = if input.duration() > 0 {
-        input.duration() as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)
-    } else {
-        f64::NAN
-    };
 
-    let audio = match input.streams().best(Type::Audio) {
-        Some(stream) => match open_audio(&input, stream.index()) {
-            Ok(audio) => Some(audio),
-            Err(reason) => {
-                warnings.push(Warning::NoSound(reason));
-                None
-            }
-        },
-        None => None,
-    };
-    let audio_tracks: Vec<EmbeddedTrack> = input
-        .streams()
-        .filter(|s| s.parameters().medium() == Type::Audio)
-        .enumerate()
-        .map(|(i, stream)| EmbeddedTrack {
-            stream_index: stream.index(),
-            label: subtitles::stream_label(&stream, i + 1),
+    let video = picture_stream(&input).and_then(|stream| {
+        VideoStream::open(&stream, start).unwrap_or_else(|reason| {
+            warnings.push(Warning::NoPicture(reason));
+            None
         })
-        .collect();
-
-    // Skip attached cover art streams (such as MJPEG covers in MP3/FLAC files).
-    let video = input
-        .streams()
-        .find(|s| {
-            s.parameters().medium() == Type::Video
-                && !s.disposition().contains(Disposition::ATTACHED_PIC)
-        })
-        .and_then(|stream| match open_video(&stream) {
-            Ok(video) => video,
-            Err(reason) => {
-                warnings.push(Warning::NoPicture(reason));
-                None
-            }
-        });
-
+    });
+    let audio = best_audio(&input, video.as_ref().map(|v| v.index)).and_then(|stream| {
+        AudioStream::open(&stream, start)
+            .map_err(|reason| warnings.push(Warning::NoSound(reason)))
+            .ok()
+    });
     if audio.is_none() && video.is_none() {
-        let reasons: Vec<String> = warnings
+        let reasons: Vec<&str> = warnings
             .iter()
             .filter_map(|w| match w {
-                Warning::NoSound(r) | Warning::NoPicture(r) => Some(r.clone()),
+                Warning::NoSound(r) | Warning::NoPicture(r) => Some(r.as_str()),
                 _ => None,
             })
             .collect();
@@ -262,177 +262,130 @@ pub(super) fn open_media(
         }));
     }
 
-    let tracks = subtitles::discover_tracks(&input);
-    let mut contents = Contents {
-        subtitles: tracks.clone(),
-        audio: audio_tracks,
-        chapters: chapters(&input),
+    let mut subtitles = HashMap::new();
+    let mut subtitle_tracks = subtitles::discover_tracks(&input);
+    subtitle_tracks.retain(|track| {
+        let index = track.stream_index;
+        match input.stream(index).map(|s| SubStream::open(&s, start)) {
+            Some(Ok(stream)) => subtitles.insert(index, stream).is_none(),
+            Some(Err(err)) => {
+                warnings.push(Warning::NoSubtitles(index, err.to_string()));
+                false
+            }
+            None => false,
+        }
+    });
+
+    let contents = Contents {
+        subtitles: subtitle_tracks.clone(),
+        audio: subtitles::tracks(&input, |params| params.medium() == Type::Audio),
+        chapters: chapters(&input, start),
         info: source_info(&input),
     };
-    let mut sub_decoders = HashMap::new();
-    for track in &tracks {
-        let Some(stream) = input.stream(track.stream_index) else {
-            continue;
-        };
-        let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-            .and_then(|ctx| ctx.decoder().subtitle());
-        match decoder {
-            Ok(decoder) => {
-                sub_decoders.insert(
-                    track.stream_index,
-                    SubStream {
-                        time_base: stream.time_base(),
-                        decoder,
-                    },
-                );
-            }
-            Err(err) => {
-                warnings.push(Warning::NoSubtitles(track.stream_index, err.to_string()));
-            }
-        }
-    }
-    let tracks: Vec<EmbeddedTrack> = tracks
-        .into_iter()
-        .filter(|t| sub_decoders.contains_key(&t.stream_index))
-        .collect();
-    contents.subtitles.clone_from(&tracks);
-
-    Ok((
-        OpenedMedia {
-            seq,
-            source: source.to_string(),
-            subtitle_tracks: tracks.clone(),
-            frames_dropped: 0,
-            av_diff: None,
-            input,
-            audio,
-            video,
-            subtitles: sub_decoders,
-            duration,
-            eof: false,
-            pending_audio: Vec::new(),
-            pending_offset: 0,
-            video_queue: VecDeque::new(),
-            cues: Vec::new(),
-            clock_anchored: false,
-            seek_target: None,
-            skip_audio_frames: 0,
-            video_clock_base: 0.0,
-            video_clock_since: Instant::now(),
-            sound_failed: false,
-        },
-        contents,
-        warnings,
-    ))
+    let duration = if input.duration() > 0 {
+        input.duration() as f64 / TIME_BASE
+    } else {
+        f64::NAN
+    };
+    let mut media = OpenedMedia {
+        seq,
+        source: source.to_string(),
+        subtitle_tracks,
+        frames_dropped: 0,
+        av_diff: None,
+        input,
+        start,
+        audio,
+        video,
+        subtitles,
+        duration,
+        eof: false,
+        cues: Vec::new(),
+        started: false,
+        seek_target: None,
+        sound_failed: false,
+    };
+    media.read_own_streams();
+    Ok((media, contents, warnings))
 }
 
 impl OpenedMedia {
-    /// Takes the frames that the decoders hold back at the end of the source; the error says why the sound cannot be made.
-    pub(super) fn drain_decoders(&mut self) -> Result<(), String> {
-        let mut sound = Ok(());
-        if let Some(a) = &mut self.audio {
-            // A decoder that refuses the end has nothing left to give.
-            if a.decoder.send_eof().is_ok() {
-                let mut decoded = frame::Audio::empty();
-                while a.decoder.receive_frame(&mut decoded).is_ok() {
-                    let from = self.pending_audio.len();
-                    if let Some(filter) = &mut a.filter
-                        && let Err(reason) = filter.process(&decoded, &mut self.pending_audio)
-                    {
-                        sound = Err(reason);
-                    }
-                    skip_early_audio(&mut self.pending_audio, from, &mut self.skip_audio_frames);
-                }
-            }
-            let from = self.pending_audio.len();
-            if let Some(filter) = &mut a.filter
-                && let Err(reason) = filter.flush(&mut self.pending_audio)
-            {
-                sound = Err(reason);
-            }
-            skip_early_audio(&mut self.pending_audio, from, &mut self.skip_audio_frames);
-        }
-        if let Some(v) = &mut self.video
-            && v.decoder.send_eof().is_ok()
+    /// Has the input read only the streams that play.
+    fn read_own_streams(&mut self) {
+        let audio = self.audio.as_ref().map(|a| a.index);
+        let video = self.video.as_ref().map(|v| v.index);
+        read_only(&mut self.input, |index| {
+            [audio, video].contains(&Some(index)) || self.subtitles.contains_key(&index)
+        });
+    }
+
+    /// Plays the audio stream `index` from now on, whose sound before `at` is dropped.
+    pub(super) fn use_audio(&mut self, index: usize, at: f64) -> Result<(), String> {
+        let stream = self
+            .input
+            .stream(index)
+            .ok_or_else(|| format!("no stream {index}"))?;
+        let mut audio = AudioStream::open(&stream, self.start)?;
+        audio.start(at);
+        self.audio = Some(audio);
+        self.read_own_streams();
+        Ok(())
+    }
+
+    /// Gives `packet` to its stream, or takes the subtitle it holds.
+    pub(super) fn take(&mut self, packet: Packet) {
+        let index = packet.stream();
+        if let Some(audio) = self.audio.as_mut().filter(|a| a.index == index) {
+            audio.line.push(packet, audio.timing, 0.0);
+        } else if let Some(video) = self.video.as_mut().filter(|v| v.index == index) {
+            video.line.push(packet, video.timing, video.frame_step);
+        } else if let Some(cue) = self.subtitles.get_mut(&index).and_then(|s| s.cue(&packet))
+            && !self.cues.iter().any(|c| same_cue(c, &cue))
         {
-            self.receive_video();
-        }
-        sound
-    }
-
-    /// Queue pictures from a packet or the final decoder flush, applying the same seek and clock rules.
-    pub(super) fn receive_video(&mut self) {
-        let Some(v) = &mut self.video else { return };
-        let mut decoded = frame::Video::empty();
-        while v.decoder.receive_frame(&mut decoded).is_ok() {
-            let pts = decoded
-                .timestamp()
-                .map(|t| t as f64 * tb_sec(v.time_base))
-                .unwrap_or(v.last_pts + v.frame_step);
-            v.last_pts = pts;
-            if self
-                .seek_target
-                .is_some_and(|target| before_target(pts, target, v.frame_step))
-            {
-                continue;
-            }
-            // Decoding up to the target of an exact seek must not make the first picture late.
-            if self.audio.is_none() && !self.clock_anchored {
-                self.video_clock_base = self.seek_target.unwrap_or(pts).max(0.0);
-                self.video_clock_since = Instant::now();
-                self.clock_anchored = true;
-            }
-            self.video_queue
-                .push_back((pts, std::mem::replace(&mut decoded, frame::Video::empty())));
+            self.cues.push(cue);
         }
     }
-}
 
-/// Whether a picture at `pts` comes before the one that shows at `target`, where an exact seek goes; one within half a frame of it is the one.
-pub(super) fn before_target(pts: f64, target: f64, frame_step: f64) -> bool {
-    pts < target - frame_step / 2.0
-}
+    /// Whether more may be read at `clock`: neither has the source ended, nor does too much of a stream wait already.
+    pub(super) fn can_read(&self, clock: f64) -> bool {
+        !self.eof
+            && self.audio.as_ref().is_none_or(|a| !a.line.is_full(clock))
+            && self.video.as_ref().is_none_or(|v| !v.line.is_full(clock))
+    }
 
-/// Drops the stereo frames of `pending` from `from` on that come before the target of an exact seek, of which `skip` are left.
-pub(super) fn skip_early_audio(pending: &mut Vec<f32>, from: usize, skip: &mut usize) {
-    let frames = (pending.len().saturating_sub(from) / 2).min(*skip);
-    pending.drain(from..from + frames * 2);
-    *skip -= frames;
-}
+    /// The time up to which the picture lasts, as far as the source is read.
+    pub(super) fn picture_end(&self) -> f64 {
+        let read_to = self.video.as_ref().map_or(0.0, |v| v.line.read_to());
+        // Unlike `clamp`, `min` passes over an unknown duration.
+        read_to.min(self.duration)
+    }
 
-/// Opens the decoder of the video `stream`; a stream without a size is none.
-fn open_video(stream: &ffmpeg::format::stream::Stream) -> Result<Option<VideoStream>, String> {
-    let index = stream.index();
-    let time_base = stream.time_base();
-    let fps = stream.avg_frame_rate();
-    let rate_known = fps.numerator() > 0 && fps.denominator() > 0;
-    let frame_step = if rate_known {
-        f64::from(fps.denominator()) / f64::from(fps.numerator())
-    } else {
-        1.0 / 30.0
-    };
-    let mut ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-        .map_err(|err| err.to_string())?;
-    ctx.set_threading(ffmpeg::threading::Config {
-        kind: ffmpeg::threading::Type::Frame,
-        count: 0,
-    });
-    let decoder = ctx.decoder().video().map_err(|err| err.to_string())?;
-    let native_size = (decoder.width(), decoder.height());
-    Ok(
-        (native_size.0 > 0 && native_size.1 > 0).then_some(VideoStream {
-            index,
-            time_base,
-            frame_step,
-            rate_known,
-            last_pts: 0.0,
-            decoder,
-            scaler: VideoScaler::new(Flags::FAST_BILINEAR),
-            native_size,
-        }),
-    )
-}
-
-pub(super) fn tb_sec(tb: Rational) -> f64 {
-    f64::from(tb.numerator()) / f64::from(tb.denominator().max(1))
+    /// Moves to `target`, and forgets what was read before; if that fails, nothing changes. A `fast` seek goes to a key frame near the target, on its side of `now`, the time of playback: after `now` going forward, and before it going back, as FFplay bounds its seeks. Without one, it is exact.
+    pub(super) fn seek(&mut self, target: f64, now: f64, fast: bool) -> Result<(), ffmpeg::Error> {
+        let near = fast && {
+            let [ts, now] = [target, now].map(|time| timestamp(self.start, time));
+            let moved = if ts > now {
+                self.input.seek(ts, now..)
+            } else {
+                self.input.seek(ts, ..now)
+            };
+            moved.is_ok()
+        };
+        if !near {
+            seek_input(&mut self.input, self.start, target)?;
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.reset();
+        }
+        if let Some(video) = &mut self.video {
+            video.reset(target, !near);
+        }
+        for stream in self.subtitles.values_mut() {
+            stream.decoder.flush();
+        }
+        self.eof = false;
+        self.started = false;
+        self.seek_target = (!near).then_some(target);
+        Ok(())
+    }
 }

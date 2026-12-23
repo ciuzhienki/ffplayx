@@ -18,10 +18,21 @@ use crate::playlist::format::{self, Item};
 use crate::subtitle;
 
 impl Player {
-    /// Opens what the page's address or CLI asks for (see [`Requested`]): one new playlist of the playlist's entries and then each media address that is not among them, with the settings for this visit. Every problem shows in one warning.
-    pub fn open_requested(mut self, requested: Requested) {
+    /// Opens what the page's address asks for (see [`Requested`]): one new playlist of the playlist's entries and then each media address that is not among them, with the settings for this visit. Every problem shows in one warning.
+    pub fn open_requested(self, requested: Requested) {
+        self.apply_requested(&requested);
+        if !requested.opens_media() {
+            if !requested.problems.is_empty() {
+                self.warn(requested.problems.join("; "));
+            }
+            return;
+        }
+        spawn_forever(self.open_addresses(requested, Vec::new(), Import::default()));
+    }
+
+    /// Takes the settings asked for, for this visit only: a shared link or the command line must not change the saved ones.
+    pub(super) fn apply_requested(mut self, requested: &Requested) {
         if let Some(visuals) = requested.visuals.clone() {
-            // For this visit only: a shared link or CLI flag must not change saved settings.
             self.visuals.set(visuals);
             self.sync_layers();
         }
@@ -32,62 +43,58 @@ impl Player {
         if let Some(volume) = requested.volume {
             self.set_volume(volume);
         }
-        if !requested.opens_media() {
-            if !requested.problems.is_empty() {
-                self.warn(requested.problems.join("; "));
+    }
+
+    /// Imports `items`, which `import` belongs to, and then what the web addresses of `requested` give.
+    pub(super) async fn open_addresses(
+        mut self,
+        requested: Requested,
+        mut items: Vec<Item>,
+        mut import: Import,
+    ) {
+        import.problems.splice(0..0, requested.problems);
+        if let Some(text) = &requested.playlist {
+            match fetch_playlist(text).await {
+                Ok(listed) => items.extend(listed),
+                Err(err) => import.problems.push(err),
             }
+        }
+        for (text, subtitles) in &requested.media {
+            let url = match web_address(text) {
+                Ok(url) => url,
+                Err(err) => {
+                    import.problems.push(err);
+                    continue;
+                }
+            };
+            import.fetch_subtitles(&url, subtitles).await;
+            if !items.iter().any(|item| item.location == url) {
+                items.push(Item::at(url));
+            }
+        }
+        if items.is_empty() {
+            if import.problems.is_empty() {
+                import.problems.push(t!("no playable files found").into());
+            }
+            self.fail(import.problems.join("; "));
             return;
         }
-        spawn_forever(async move {
-            let mut problems = requested.problems;
-            let mut items = Vec::new();
-            if let Some(text) = &requested.playlist {
-                match fetch_playlist(text).await {
-                    Ok(listed) => items = listed,
-                    Err(err) => problems.push(err),
-                }
+        self.pending_start.set(requested.start);
+        import.shuffle = requested.shuffle;
+        import.repeat = requested.repeat;
+        self.import(items, import);
+    }
+}
+
+impl Import {
+    /// Fetches the subtitles given for the entry at `location`.
+    pub(super) async fn fetch_subtitles(&mut self, location: &str, subtitles: &[String]) {
+        for subtitle in subtitles {
+            match fetch_subtitle(subtitle).await {
+                Ok(file) => self.subtitles.push((location.to_owned(), file)),
+                Err(err) => self.problems.push(err),
             }
-            let mut subtitles = Vec::new();
-            for (text, subtitle_texts) in &requested.media {
-                let url = match web_address(text) {
-                    Ok(url) => url,
-                    Err(err) => {
-                        problems.push(err);
-                        continue;
-                    }
-                };
-                for subtitle in subtitle_texts {
-                    match fetch_subtitle(subtitle).await {
-                        Ok(file) => subtitles.push((url.clone(), file)),
-                        Err(err) => problems.push(err),
-                    }
-                }
-                if !items.iter().any(|item| item.location == url) {
-                    items.push(Item {
-                        location: url,
-                        title: None,
-                        duration: None,
-                        subtitles: Vec::new(),
-                    });
-                }
-            }
-            if items.is_empty() {
-                self.fail(problems.join("; "));
-                return;
-            }
-            self.pending_start.set(requested.start);
-            self.import(
-                items,
-                Import {
-                    shuffle: requested.shuffle,
-                    repeat: requested.repeat,
-                    subtitles,
-                    problems,
-                    #[cfg(feature = "desktop")]
-                    base_dir: None,
-                },
-            );
-        });
+        }
     }
 }
 
@@ -250,7 +257,7 @@ async fn fetch_text(address: &str) -> Result<String, String> {
     .map_err(|err| err.to_string())?
 }
 
-pub(super) async fn fetch_subtitle(text: &str) -> Result<AttachedSubtitle, String> {
+async fn fetch_subtitle(text: &str) -> Result<AttachedSubtitle, String> {
     #[cfg(feature = "desktop")]
     {
         let path = std::path::Path::new(text);

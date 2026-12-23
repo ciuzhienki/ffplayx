@@ -88,7 +88,6 @@
 	"bit depth": "位深",
 	"bitrate": "码率",
 	"cannot close the picture-in-picture window": "无法关闭画中画窗口",
-	"cannot draw the visuals: {reason}": "无法绘制可视化：{reason}",
 	"cannot export: {reason}": "无法导出：{reason}",
 	"cannot import the playlist: {reason}": "无法导入播放列表：{reason}",
 	"cannot keep the player for offline use: {reason}": "无法保存播放器以供离线使用：{reason}",

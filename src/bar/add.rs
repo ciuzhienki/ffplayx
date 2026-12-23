@@ -11,11 +11,14 @@ use web_sys::HtmlInputElement;
 use crate::i18n::t;
 use crate::icons::{Icon, Svg};
 use crate::keys;
+use crate::page;
 #[cfg(feature = "web")]
 use crate::player::web_address;
 use crate::player::{Menu, Pick, Player};
 use crate::widgets::{Popup, keep_focus};
-use ffplayx::noted::OrNote;
+
+/// The id of the field that takes a web address, by which the page focuses it.
+const ADDRESS_ID: &str = "ffplayx-address";
 
 #[component]
 pub fn AddMenu(#[props(default)] down: bool) -> Element {
@@ -91,12 +94,14 @@ pub fn UrlDialog() -> Element {
                 h2 { {t!("Add a URL")} }
                 div { class: "url-entry",
                     input {
+                        id: ADDRESS_ID,
                         r#type: "url",
                         placeholder: "https://example.com/song.mp3",
                         "aria-label": t!("Web address"),
                         value: "{address}",
-                        onmounted: move |event| async move {
-                            event.set_focus(true).await.or_note("focus the address field");
+                        onmounted: move |_event| async move {
+                            // The `set_focus` of `dioxus-desktop` 0.7 always fails: it waits for an answer that its script never gives.
+                            page::call("focusField", &[ADDRESS_ID.into()]);
                             #[cfg(feature = "web")]
                             {
                                 let Some(text) = clipboard_text().await else {
@@ -107,7 +112,7 @@ pub fn UrlDialog() -> Element {
                                 }
                                 let text = text.trim().to_string();
                                 // Selected, so typing replaces it.
-                                if let Ok(input) = event.as_web_event().dyn_into::<HtmlInputElement>()
+                                if let Ok(input) = _event.as_web_event().dyn_into::<HtmlInputElement>()
                                 {
                                     input.set_value(&text);
                                     input.select();

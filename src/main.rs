@@ -20,6 +20,8 @@ mod export;
 #[cfg(all(feature = "desktop", windows))]
 mod ffmpeg_dlls;
 mod files;
+#[cfg(feature = "desktop")]
+mod folders;
 mod hooks;
 mod i18n;
 mod icons;

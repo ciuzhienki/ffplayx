@@ -12,7 +12,8 @@ const QUERY: FrameQuery = FrameQuery {
     screen_height: 1080,
     show_video: false,
     prefer_yuv: true,
-    last_video_seq: 0,
+    hidden: false,
+    repaint: false,
     page_ms: None,
     frame_ms: None,
 };
@@ -47,6 +48,81 @@ fn tap_with_tone() -> SampleTap {
     tap
 }
 
+/// Asks for the picture rather than for the visuals.
+const VIDEO: FrameQuery = FrameQuery {
+    show_video: true,
+    ..QUERY
+};
+
+const HIDDEN: FrameQuery = FrameQuery {
+    hidden: true,
+    ..VIDEO
+};
+
+#[test]
+fn only_a_visible_request_renews_the_background_time() {
+    let mut host = VisualHost::new();
+    assert!(host.request_draw(&VIDEO, 60.0));
+    host.origin -= Duration::from_secs(45);
+    assert!(host.request_draw(&HIDDEN, 300.0));
+    assert!(host.is_watched() && !host.is_seen());
+    host.origin -= Duration::from_secs(20);
+    assert!(
+        !host.picture_awake(),
+        "the decoder sleeps even if no request arrives"
+    );
+    assert!(!host.request_draw(&HIDDEN, 300.0));
+    assert!(!host.is_watched());
+    assert!(host.request_draw(&VIDEO, 300.0));
+    assert!(host.picture_awake() && host.is_watched() && host.is_seen());
+}
+
+#[test]
+fn the_decoder_sleeps_a_little_after_the_page_turns_to_the_visuals() {
+    let mut host = VisualHost::new();
+    assert!(host.request_draw(&VIDEO, 600.0));
+    assert!(host.request_draw(&QUERY, 600.0));
+    host.origin -= Duration::from_secs(2);
+    assert!(host.picture_awake() && !host.is_watched());
+    host.origin -= Duration::from_secs(2);
+    assert!(!host.picture_awake());
+    // The next source shows its first picture at once, unless the page may not draw at all.
+    host.wake_picture();
+    assert!(host.picture_awake());
+    host.origin -= Duration::from_secs(600);
+    host.wake_picture();
+    assert!(!host.picture_awake());
+}
+
+#[test]
+fn restoring_a_window_repaints_the_paused_picture_and_bars_once() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    host.set_layer("spectrogram", 0, Box::new(Rdft::new()));
+    host.set_layer("bars", 1, Box::new(Bars::new()));
+    for ms in [1000.0, 1020.0] {
+        host.next_payload(
+            FrameQuery {
+                page_ms: Some(ms),
+                ..QUERY
+            },
+            true,
+            &tap,
+        );
+    }
+    assert_eq!(host.next_payload(QUERY, false, &tap).0, None);
+    let query = FrameQuery {
+        repaint: true,
+        ..QUERY
+    };
+    let frame = host.next_payload(query, false, &tap).0.unwrap();
+    assert_eq!(&frame[..2], &[FRAME_KIND_VISUALS, 2]);
+    let offset = 2 + 13 + 16; // The frame, layer, and rectangle headers.
+    let pixels = &frame[offset..offset + (QUERY.width * QUERY.height * 4) as usize];
+    assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] != 0));
+    assert_eq!(host.next_payload(QUERY, false, &tap).0, None);
+}
+
 #[test]
 fn screen_height_propagates_and_bars_use_compact_vector_payload() {
     let host = VisualHost::new();
@@ -67,11 +143,7 @@ fn screen_height_propagates_and_bars_use_compact_vector_payload() {
     let drawn = drawn.expect("frame after 20 ms period");
     assert_eq!((drawn[0], drawn[1]), (FRAME_KIND_VISUALS, 2));
     host.set_next_video_due(Some(1.0 / 24.0));
-    let video = FrameQuery {
-        show_video: true,
-        ..QUERY
-    };
-    let (_, video_wait) = host.next_payload(video, true, &tap);
+    let (_, video_wait) = host.next_payload(VIDEO, true, &tap);
     assert!(video_wait >= 25, "expected ~33 ms wait, got {video_wait}");
 }
 
@@ -100,34 +172,85 @@ fn a_spectrogram_over_bars_sends_its_pixels_with_brightness_as_alpha() {
     }
 }
 
+/// Publishes a picture of 640 by 480 pixels, whose payload is `payload`.
+fn publish(host: &VisualHost, payload: &[u8]) {
+    let view = host.view(Shape::SQUARE, (640, 480));
+    host.publish_video(view, payload.to_vec());
+}
+
+#[test]
+fn a_picture_is_drawn_again_only_when_the_page_needs_it() {
+    let host = VisualHost::new();
+    let tap = SampleTap::new(48_000);
+    let lost = FrameQuery {
+        repaint: true,
+        ..VIDEO
+    };
+    let needs = |query, playing| {
+        assert_eq!(host.next_payload(query, playing, &tap).0, None);
+        host.needs_video(&query, playing)
+    };
+    assert!(!needs(lost, false), "no picture was due yet");
+
+    publish(&host, b"1");
+    assert!(host.next_payload(VIDEO, true, &tap).0.is_some());
+    assert!(!needs(VIDEO, true) && !needs(VIDEO, false));
+    // The canvas lost its picture.
+    assert!(needs(lost, true) && host.is_drawing_video());
+    assert!(!needs(lost, true), "asked for once");
+    publish(&host, b"2");
+    assert!(!host.is_drawing_video());
+    assert!(host.next_payload(lost, true, &tap).0.is_some());
+
+    // Another size: the next frame brings it while the video plays.
+    let smaller = FrameQuery {
+        width: 160,
+        height: 100,
+        ..VIDEO
+    };
+    assert!(!needs(smaller, true));
+    assert!(needs(smaller, false));
+    publish(&host, b"3");
+    assert!(host.next_payload(smaller, false, &tap).0.is_some());
+    assert!(!needs(smaller, false));
+
+    // Playback went on while the page showed something else.
+    publish(&host, b"4");
+    host.pass_over_video();
+    assert!(!host.needs_video(&QUERY, true));
+    assert!(needs(smaller, true), "an old picture is not shown");
+    host.pass_over_video();
+    assert!(host.is_drawing_video(), "the page goes on waiting");
+    host.clear_video();
+    assert!(!needs(lost, false));
+}
+
 #[test]
 fn each_video_picture_is_sent_once() {
     let host = VisualHost::new();
     let tap = SampleTap::new(48_000);
     let video = FrameQuery {
-        show_video: true,
         prefer_yuv: false,
-        ..QUERY
+        ..VIDEO
     };
     assert_eq!(host.next_payload(video, true, &tap), (None, 0));
     assert!(host.wants_video() && !host.prefer_yuv());
     assert_eq!(host.target_video_size(), (320, 200));
 
-    let seq = host.next_video_seq();
-    host.publish_video_payload(seq, vec![FRAME_KIND_VIDEO, 1]);
+    publish(&host, &[FRAME_KIND_VIDEO, 1]);
     let (picture, _) = host.next_payload(video, false, &tap);
     assert_eq!(picture, Some(vec![FRAME_KIND_VIDEO, 1]));
     assert_eq!(host.next_payload(video, false, &tap).0, None);
 
-    let seq = host.next_video_seq();
-    host.publish_video_payload(seq, vec![FRAME_KIND_VIDEO, 2]);
-    let seen = FrameQuery {
-        last_video_seq: seq,
-        ..video
-    };
-    assert_eq!(host.next_payload(seen, false, &tap).0, None);
+    publish(&host, &[FRAME_KIND_VIDEO, 2]);
     host.clear_video();
     assert_eq!(host.next_payload(video, false, &tap).0, None);
+
+    // What the visuals ask for leaves the picture as it is.
+    let visuals = FrameQuery { width: 9, ..QUERY };
+    host.next_payload(visuals, false, &tap);
+    assert!(!host.wants_video() && !host.prefer_yuv());
+    assert_eq!(host.target_video_size(), (320, 200));
 
     // Paused playback has no next picture to wait for.
     host.set_next_video_due(Some(1.0));
@@ -143,8 +266,7 @@ fn video_bounds_stay_within_a_sane_range() {
     let tiny = FrameQuery {
         width: 1,
         height: 1,
-        show_video: true,
-        ..QUERY
+        ..VIDEO
     };
     host.next_payload(tiny, false, &tap);
     assert_eq!(host.target_video_size(), (64, 64));

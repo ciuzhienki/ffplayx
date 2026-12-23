@@ -34,9 +34,15 @@ impl Player {
                 self.say(t!("stepped 1/30 s: the video does not give its frame rate"));
             }
             let step = known.unwrap_or(1.0 / 30.0);
+            // The clock is past the frame that shows by up to a frame, or before it where a seek found none.
             let now = self.live_position();
+            let shown = self.shown_frame().unwrap_or(now);
             self.pause();
-            let target = if forward { now + step } else { now - step };
+            let target = if forward {
+                shown + step
+            } else {
+                shown.min(now) - step
+            };
             let duration = *self.duration.peek();
             let end = if duration.is_finite() {
                 duration

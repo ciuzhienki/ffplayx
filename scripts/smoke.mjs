@@ -1461,6 +1461,53 @@ keys.sessionAfterQuit = await evaluate(`navigator.mediaSession.playbackState`);
 	};
 	keys.sharedFiles = await shareAs("files");
 	keys.sharedLink = await shareAs("link");
+
+	// Switch tabs during the short track. The next track should keep playing without extending the time spent drawing in the background.
+	await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+	const background = new URLSearchParams([
+		["url", `${site}/short.wav`],
+		["url", `${site}/tone-1.wav`],
+		["visuals", "spectrogram"],
+		["repeat", "off"],
+		["speed", "1x"],
+	]);
+	const sample = (pip = false) =>
+		evaluate(`(() => {
+      const video = document.querySelector("video");
+      const c = ${pip} ? documentPictureInPicture.window?.document.querySelector("canvas") : document.querySelector("canvas.spectrogram");
+      if (!video || !c?.width || !c.height) return null;
+      const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 0; i < pixels.length; i += 4) if (pixels[i] || pixels[i + 1] || pixels[i + 2]) lit++;
+      return { hidden: document.hidden, visible: !c.ownerDocument.hidden, track: video.currentSrc.split("/").pop(), time: video.currentTime, lit };
+    })()`);
+	const switchTabs = async (pip) => {
+		await send("Page.navigate", { url: `${pageUrl}?${background}` });
+		let first;
+		for (let i = 0; i < 50; i++) {
+			await sleep(100);
+			first = await sample();
+			if (first?.track === "short.wav" && first.lit) break;
+		}
+		if (pip) {
+			await press("p");
+			await sleep(350);
+		}
+		const { targetId } = await send("Target.createTarget", {
+			url: "about:blank",
+		});
+		await sleep(2200);
+		const before = await sample(pip);
+		await sleep(600);
+		const after = await sample(pip);
+		await send("Page.bringToFront");
+		await send("Target.closeTarget", { targetId });
+		if (pip) await evaluate("documentPictureInPicture.window?.close()");
+		await sleep(500);
+		return { first, before, after, restored: await sample() };
+	};
+	keys.background = await switchTabs(false);
+	if (keys.pipButton) keys.backgroundPip = await switchTabs(true);
 	files.close();
 }
 if (process.env.ONLINE) {
@@ -2042,6 +2089,27 @@ check(
 			m.unlocked.bar &&
 			!m.unlocked.paused,
 		`phone: ${JSON.stringify({ ...m, hint: keys.touchHint })}`,
+	);
+}
+for (const [name, run] of [
+	["background", keys.background],
+	["picture-in-picture", keys.backgroundPip],
+]) {
+	if (!run) continue;
+	const { first, before, after, restored } = run;
+	check(
+		first?.track === "short.wav" &&
+			first.lit > 0 &&
+			before?.hidden &&
+			before.track === "tone-1.wav" &&
+			after?.hidden &&
+			after.time > before.time &&
+			restored?.hidden === false &&
+			restored.time > after.time &&
+			(name === "background"
+				? after.lit === before.lit && restored.lit > after.lit
+				: before.visible && after.visible && after.lit > before.lit),
+		`${name} playback: ${JSON.stringify(run)}`,
 	);
 }
 if (keys.online) {

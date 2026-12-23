@@ -1,6 +1,6 @@
 [package]
 name = "ffplayx"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "MIT"
 description = "A lightweight, slightly geeky music and video player drawing FFplay's live stereo spectrogram, on the web or desktop."
@@ -132,6 +132,8 @@ embed-resource = "3"
 [dev-dependencies]
 # Renders the components of the player as HTML, which tests read.
 dioxus-ssr = "0.7"
+# Its script applies the DOM edits in the web view, which a test checks for the methods that assets/js/desktop-edits.js replaces.
+dioxus-interpreter-js = "0.7"
 
 [features]
 default = ["web"]

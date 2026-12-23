@@ -88,7 +88,6 @@
 	"bit depth": "profundidad de bits",
 	"bitrate": "tasa de bits",
 	"cannot close the picture-in-picture window": "no se puede cerrar la ventana de imagen en imagen",
-	"cannot draw the visuals: {reason}": "no se pueden dibujar las visualizaciones: {reason}",
 	"cannot export: {reason}": "no se puede exportar: {reason}",
 	"cannot import the playlist: {reason}": "no se puede importar la lista de reproducción: {reason}",
 	"cannot keep the player for offline use: {reason}": "no se puede guardar el reproductor para usarlo sin conexión: {reason}",

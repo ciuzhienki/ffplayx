@@ -1,3 +1,4 @@
+#[cfg(feature = "web")]
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
@@ -10,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 #[cfg(feature = "web")]
 use super::describe_js;
 use super::{AbLoop, Player, format_time};
+#[cfg(feature = "web")]
 use crate::hooks::sleep;
 use crate::i18n::t;
 use crate::speed;
@@ -24,7 +26,7 @@ pub const SEEK_LONG: f64 = 60.0;
 const AB_LOOP_MIN: f64 = 0.5;
 
 /// How often the A-B loop checks whether playback passed B, in milliseconds.
-const AB_LOOP_CHECK: i32 = 20;
+pub(super) const AB_LOOP_CHECK: i32 = 20;
 
 impl Player {
     /// Moves `delta` seconds from where playback is. The desktop player starts at a key frame near there, as `mpv` and FFplay do for the arrow keys, which is quick in a video whose key frames are far apart; the browser goes there exactly.
@@ -142,6 +144,7 @@ impl Player {
                     start = format_time(start),
                     end = format_time(end)
                 ));
+                #[cfg(feature = "web")]
                 self.watch_ab_loop();
             }
             Some(_) => {
@@ -154,6 +157,7 @@ impl Player {
     /// Jumps back to A whenever playback passes B, until the loop changes.
     ///
     /// `timeupdate` comes only four times a second, which would overshoot B audibly.
+    #[cfg(feature = "web")]
     fn watch_ab_loop(self) {
         let watched = *self.ab_loop.peek();
         spawn_forever(async move {
@@ -170,17 +174,10 @@ impl Player {
                 else {
                     return;
                 };
-                #[cfg(feature = "web")]
                 if let Some(media) = self.video.peek().as_ref()
                     && media.current_time() >= end
                 {
                     media.set_current_time(start);
-                }
-                #[cfg(feature = "desktop")]
-                if self.engine.peek().as_ref().is_some_and(|engine| {
-                    engine.read_snapshot(|s| s.ready && !s.paused && s.position >= end)
-                }) {
-                    self.seek_to(start);
                 }
             }
         });
@@ -345,6 +342,14 @@ impl Player {
             .as_ref()
             .and_then(|e| e.read_snapshot(|s| (s.ready && e.caught_up(s)).then_some(s.position)))
             .unwrap_or_else(|| *self.position.peek())
+    }
+
+    /// Returns the time of the frame that shows, unless a seek or a load that the engine has yet to handle changes it.
+    #[cfg(feature = "desktop")]
+    pub(super) fn shown_frame(self) -> Option<f64> {
+        let engine = self.engine.peek();
+        let engine = engine.as_ref()?;
+        engine.read_snapshot(|s| s.shown.filter(|_| s.ready && engine.caught_up(s)))
     }
 }
 

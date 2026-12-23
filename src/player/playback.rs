@@ -10,7 +10,7 @@ use web_sys::{File, HtmlVideoElement};
 use super::describe::describe_error;
 use super::{AbLoop, Entry, Player, Step};
 #[cfg(feature = "web")]
-use super::{Media, ObjectUrl, describe_js, format_time, js_name};
+use super::{Media, ObjectUrl, describe_js, js_name};
 use crate::hooks::random;
 #[cfg(feature = "web")]
 use crate::hooks::sleep;
@@ -68,13 +68,7 @@ impl Player {
             media.pause().or_note("pause the media");
             return;
         };
-        self.subtitles.set(Vec::new());
-        self.caption.set(None);
-        self.subtitle_delay.set(0.0);
-        if self.ab_loop.peek().is_some() {
-            self.ab_loop.set(None);
-        }
-        self.show_cover();
+        self.reset_track();
         let url = match &entry.media {
             Media::Missing => {
                 self.skip_broken(
@@ -180,17 +174,8 @@ impl Player {
     }
 
     #[cfg(feature = "web")]
-    pub fn on_playing(mut self) {
-        // The first time a new source plays, earlier skips and errors are over. Later `playing` events follow seeks and stalls, which change nothing about them.
-        if *self.loading.peek() {
-            self.loading.set(false);
-            if !self.skipped.peek().is_empty() {
-                self.skipped.set(Vec::new());
-            }
-            if self.message.peek().is_some() {
-                self.message.set(None);
-            }
-        }
+    pub fn on_playing(self) {
+        self.end_loading();
         self.sync_speed();
         // The audio context resumes asynchronously, so look again shortly.
         spawn_forever(async move {
@@ -237,40 +222,13 @@ impl Player {
     }
 
     #[cfg(feature = "web")]
-    pub fn on_metadata(mut self) {
+    pub fn on_metadata(self) {
         let Some(media) = self.video.peek().clone() else {
             return;
         };
         self.sync_speed();
-        let picture = media.video_width() > 0;
-        if picture != *self.has_picture.peek() {
-            self.has_picture.set(picture);
-            self.sync_layers();
-        }
-        let duration = media.duration();
-        self.duration.set(duration);
-        if duration.is_finite() {
-            let position = self.playlist.peek().position();
-            if let Some(entry) = self.playlist.write().items_mut().nth(position) {
-                entry.duration = Some(duration);
-            }
-        }
-        // A start that the page's address asks for belongs to the first track that loads, so one that is missing or cannot play passes it on.
-        let start = *self.pending_start.peek();
-        if let Some(start) = start {
-            self.pending_start.set(None);
-            if !duration.is_finite() {
-                self.warn(t!("this media has no known length to jump in"));
-            } else if start >= duration {
-                self.warn(t!(
-                    "start time {time} is past the end of the track ({length})",
-                    time = format_time(start),
-                    length = format_time(duration)
-                ));
-            } else {
-                self.seek_to(start);
-            }
-        }
+        self.set_has_picture(media.video_width() > 0);
+        self.take_duration(media.duration());
         self.apply_caption();
     }
 
@@ -363,7 +321,8 @@ impl Player {
             .engine
             .peek()
             .as_ref()
-            .is_some_and(|e| e.read_snapshot(|s| s.ended));
+            // A seek that the engine has yet to handle, as back to the start of a loop, leaves the end.
+            .is_some_and(|e| e.read_snapshot(|s| s.ended && e.caught_up(s)));
         if self.playlist.peek().current().is_none() || at_end {
             let any = self.playlist.peek().items().any(Entry::playable);
             if any {

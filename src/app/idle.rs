@@ -8,7 +8,7 @@ use crate::player::Player;
 /// How long the panels stay after the last mouse move or key press, in milliseconds.
 const IDLE_DELAY: f64 = 2500.0;
 
-/// How often the panels check whether to hide, in milliseconds.
+/// How often the panels check whether to hide once the mouse rests, in milliseconds.
 const IDLE_CHECK: i32 = 250;
 
 /// Whether the panels are hidden, when the mouse or a key last moved, and the call that shows the panels again and starts that wait over.
@@ -37,42 +37,33 @@ pub(super) fn use_idle(
         );
         idle_wake.peek().notify_one();
     });
+    // While locked, the panels stay hidden anyway, and the lock buttons hide too.
+    let stopped = move || {
+        !*player.locked.peek() && (*player.paused.peek() || player.playlist.peek().is_empty())
+    };
     use_future(move || async move {
         loop {
+            // Nothing changes by itself while nothing plays, or while the panels are hidden.
             #[cfg(feature = "desktop")]
-            {
-                let parked = *idle.peek()
-                    || (!*player.locked.peek()
-                        && (*player.paused.peek() || player.playlist.peek().is_empty()));
-                if parked {
-                    if !*player.locked.peek()
-                        && *idle.peek()
-                        && (*player.paused.peek() || player.playlist.peek().is_empty())
-                    {
-                        idle.set(false);
-                    }
-                    let notify = idle_wake.peek().clone();
-                    notify.notified().await;
-                    continue;
+            if stopped() || *idle.peek() {
+                if stopped() && *idle.peek() {
+                    idle.set(false);
                 }
                 let notify = idle_wake.peek().clone();
-                tokio::select! {
-                    () = sleep(IDLE_CHECK) => {}
-                    () = notify.notified() => {}
-                }
+                notify.notified().await;
+                continue;
             }
-            #[cfg(feature = "web")]
-            sleep(IDLE_CHECK).await;
-            // While locked, the panels stay hidden anyway, and the lock buttons hide too.
-            let keep = !*player.locked.peek()
-                && (*player.paused.peek()
-                    || player.playlist.peek().is_empty()
-                    || player.menu.peek().is_some()
-                    || player.dragged_row.peek().is_some()
-                    || player.scrubbing.peek().is_some()
-                    || *dragging.peek()
-                    || hovering_panel().await);
-            let hide = !keep && now_ms() - last_activity() > IDLE_DELAY;
+            let left = IDLE_DELAY - (now_ms() - last_activity());
+            sleep(IDLE_CHECK.max(left.ceil() as i32)).await;
+            // The page is asked last, as each question costs a message to it on desktop.
+            let hide = now_ms() - last_activity() >= IDLE_DELAY
+                && !stopped()
+                && (*player.locked.peek()
+                    || !(player.menu.peek().is_some()
+                        || player.dragged_row.peek().is_some()
+                        || player.scrubbing.peek().is_some()
+                        || *dragging.peek()
+                        || hovering_panel().await));
             if hide != *idle.peek() {
                 idle.set(hide);
             }

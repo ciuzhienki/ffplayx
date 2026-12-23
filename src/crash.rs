@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::folders::own_folder;
 use crate::i18n::t;
 
 /// Writes each panic to the terminal and to [`crash_file`], after the hook set before.
@@ -49,24 +50,8 @@ pub fn last_crash() -> Option<String> {
     ))
 }
 
-#[cfg(windows)]
 fn crash_file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|d| PathBuf::from(d).join("ffplayx").join("crash.txt"))
-}
-
-#[cfg(not(windows))]
-fn crash_file() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".local").join("state"))
-        })?;
-    Some(base.join("ffplayx").join("crash.txt"))
+    own_folder("LOCALAPPDATA", "XDG_STATE_HOME", ".local/state").map(|dir| dir.join("crash.txt"))
 }
 
 #[cfg(test)]

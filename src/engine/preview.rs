@@ -4,24 +4,25 @@ use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use ffmpeg::format::Pixel;
-use ffmpeg::format::stream::Disposition;
-use ffmpeg::media::Type;
 use ffmpeg::software::scaling::Flags;
 use ffmpeg::{Packet, frame};
 use ffmpeg_next as ffmpeg;
 
-use super::payload::fit_size;
+use super::media::{read_only, seek_input, start_of};
+use super::payload::append_pixels;
 use super::scale::VideoScaler;
+use super::shape::{Colors, Shape, picture_stream, turned};
 use crate::noted::OrNote;
 
-/// Maximum preview thumbnail dimensions in CSS pixels.
-const MAX_W: u32 = 224;
-const MAX_H: u32 = 126;
+/// The largest width and height of a preview, in CSS pixels.
+const BOUNDS: (u32, u32) = (224, 126);
 
 struct Session {
     source: String,
     input: ffmpeg::format::context::Input,
+    start: f64,
     stream_index: usize,
+    shape: Shape,
     decoder: ffmpeg::decoder::Video,
     scaler: VideoScaler,
 }
@@ -119,37 +120,34 @@ fn run_worker(rx: mpsc::Receiver<PreviewCmd>) {
 
 fn open_session(source: &str) -> Option<Session> {
     // A preview is a nicety: when it cannot open, scrubbing goes on without pictures.
-    let input = match super::problems::open_input_alone(source) {
+    let mut input = match super::problems::open_input_alone(source) {
         Ok(input) => input,
         Err(err) => {
             eprintln!("W engine: no previews of {source}: {err:?}");
             return None;
         }
     };
-    let stream = input.streams().find(|s| {
-        s.parameters().medium() == Type::Video
-            && !s.disposition().contains(Disposition::ATTACHED_PIC)
-    })?;
-    let stream_index = stream.index();
+    let stream = picture_stream(&input)?;
+    let (stream_index, shape) = (stream.index(), Shape::of(&stream));
     let ctx = ffmpeg::codec::context::Context::from_parameters(stream.parameters()).ok()?;
     let decoder = ctx.decoder().video().ok()?;
     if decoder.width() == 0 || decoder.height() == 0 {
         return None;
     }
+    read_only(&mut input, |index| index == stream_index);
     Some(Session {
         source: source.to_string(),
+        start: start_of(&input),
         input,
         stream_index,
+        shape,
         decoder,
         scaler: VideoScaler::new(Flags::BILINEAR),
     })
 }
 
 fn decode_at(session: &mut Session, seconds: f64) -> Option<Vec<u8>> {
-    let ts = (seconds * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
-    if session.input.seek(ts, ..ts).is_err() {
-        session.input.seek(ts, ts..).ok()?;
-    }
+    seek_input(&mut session.input, session.start, seconds).ok()?;
     session.decoder.flush();
 
     let mut packet = Packet::empty();
@@ -176,22 +174,18 @@ fn decode_at(session: &mut Session, seconds: f64) -> Option<Vec<u8>> {
 }
 
 fn scale_to_bmp(session: &mut Session, src: &frame::Video) -> Option<Vec<u8>> {
-    let (dst_w, dst_h) = fit_size(src.width(), src.height(), MAX_W, MAX_H);
-    let bgra = session.scaler.convert(src, (Pixel::BGRA, dst_w, dst_h))?;
-    let stride = bgra.stride(0);
-    let row_bytes = (dst_w as usize) * 4;
-    let data = bgra.data(0);
-    Some(encode_bmp_bgra(dst_w, dst_h, stride, data, row_bytes))
+    let shape = session.shape;
+    let size = shape.scaled(src.width(), src.height(), BOUNDS);
+    let format = (Pixel::BGRA, size.0, size.1);
+    let bgra = session.scaler.convert(src, format, Colors::of(src))?;
+    let mut bmp = bmp_header(turned(size, shape.turns));
+    append_pixels(&mut bmp, bgra, size, shape.turns);
+    Some(bmp)
 }
 
-fn encode_bmp_bgra(
-    width: u32,
-    height: u32,
-    stride: usize,
-    data: &[u8],
-    row_bytes: usize,
-) -> Vec<u8> {
-    let pixel_bytes = row_bytes * (height as usize);
+/// Starts a BMP file of `width` by `height` pixels, 4 bytes each, with room for them.
+fn bmp_header((width, height): (u32, u32)) -> Vec<u8> {
+    let pixel_bytes = 4 * width as usize * height as usize;
     let file_size = 54 + pixel_bytes;
     let mut out = Vec::with_capacity(file_size);
     // BITMAPFILEHEADER (14 bytes)
@@ -211,13 +205,6 @@ fn encode_bmp_bgra(
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
-    for y in 0..(height as usize) {
-        let start = y * stride;
-        match data.get(start..start + row_bytes) {
-            Some(row) => out.extend_from_slice(row),
-            None => out.resize(out.len() + row_bytes, 0),
-        }
-    }
     out
 }
 
@@ -227,10 +214,10 @@ mod tests {
 
     #[test]
     fn bmp_header_encodes_dimensions_and_size() {
-        let pixels = vec![0u8; 4 * 2 * 4];
-        let bmp = encode_bmp_bgra(4, 2, 16, &pixels, 16);
+        let bmp = bmp_header((4, 2));
         assert_eq!(&bmp[0..2], b"BM");
-        assert_eq!(bmp.len(), 54 + 32);
+        assert_eq!(bmp.len(), 54);
+        assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()), 54 + 32);
         assert_eq!(i32::from_le_bytes(bmp[18..22].try_into().unwrap()), 4);
         assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), -2);
     }

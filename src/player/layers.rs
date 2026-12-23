@@ -17,14 +17,14 @@ const MAX_REFERENCE_RATE: u32 = 48_000;
 impl Player {
     /// Returns the visuals that show now, bottom layer first: none while a video shows its picture.
     pub fn shown_visuals(&self) -> Vec<Visual> {
-        if (self.has_picture)() && !(self.visuals_on_videos)() {
+        if self.picture_shown() {
             return Vec::new();
         }
         self.visuals.read().shown.clone()
     }
 
     fn peek_shown_visuals(&self) -> Vec<Visual> {
-        if *self.has_picture.peek() && !*self.visuals_on_videos.peek() {
+        if self.peek_picture_shown() {
             return Vec::new();
         }
         self.visuals.peek().shown.clone()
@@ -34,9 +34,13 @@ impl Player {
         (self.has_picture)() && !(self.visuals_on_videos)()
     }
 
+    fn peek_picture_shown(&self) -> bool {
+        *self.has_picture.peek() && !*self.visuals_on_videos.peek()
+    }
+
     #[cfg(feature = "web")]
     fn shown_picture(&self) -> Option<HtmlVideoElement> {
-        let shown = *self.has_picture.peek() && !*self.visuals_on_videos.peek();
+        let shown = self.peek_picture_shown();
         self.video.peek().clone().filter(|_| shown)
     }
 
@@ -160,12 +164,8 @@ impl Player {
 
     #[cfg(feature = "web")]
     pub fn stop_mix(self) {
-        let result = self.scope.peek().as_ref().map(|s| s.stop_mix());
-        if let Some(Err(err)) = result {
-            self.warn(t!(
-                "cannot draw the visuals: {reason}",
-                reason = describe_js(&err)
-            ));
+        if let Some(scope) = self.scope.peek().as_ref() {
+            scope.stop_mix();
         }
     }
 

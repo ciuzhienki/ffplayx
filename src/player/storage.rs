@@ -37,24 +37,10 @@ pub(super) fn saved_item(key: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-#[cfg(all(feature = "desktop", windows))]
+#[cfg(feature = "desktop")]
 fn config_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|d| std::path::PathBuf::from(d).join("ffplayx").join("settings"))
-}
-
-#[cfg(all(feature = "desktop", not(windows)))]
-fn config_file() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| std::path::PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("ffplayx").join("settings"))
+    crate::folders::own_folder("APPDATA", "XDG_CONFIG_HOME", ".config")
+        .map(|dir| dir.join("settings"))
 }
 
 impl Player {

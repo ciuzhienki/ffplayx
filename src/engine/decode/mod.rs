@@ -1,11 +1,11 @@
-//! Background FFmpeg reading, decoding, A/V synchronization, and seeking loop: the worker and its commands here, what each command does in `control`, and the loop that decodes and publishes in `pump`.
+//! The decoding thread: its worker and the commands to it here, what each command does in `control`, and how playback goes on in `pump`.
 
 mod control;
 mod pump;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::audio::AudioOut;
 use super::media::OpenedMedia;
@@ -32,6 +32,8 @@ pub(crate) enum Command {
     SelectAudio(usize),
     /// Shows embedded subtitles this many seconds later, or earlier when negative.
     SetSubtitleDelay(f64),
+    /// Wakes the worker for a picture that the page waits for.
+    Draw,
     Stop,
     Shutdown,
 }
@@ -43,6 +45,7 @@ struct Worker {
     media: Option<OpenedMedia>,
     paused: bool,
     speed: f64,
+    /// Up to when the output played without a sound device.
     last_pump: Instant,
     subtitle_delay: f64,
     /// Reads subtitle packets ahead of playback while the delay is not zero.
@@ -57,11 +60,6 @@ pub(crate) fn run_worker(
     snapshot: Arc<Mutex<Snapshot>>,
     wanted: Wanted,
 ) {
-    if let Some(warning) = audio.warning()
-        && let Ok(mut snap) = snapshot.lock()
-    {
-        snap.audio_warning = Some(warning.to_string());
-    }
     let mut worker = Worker {
         audio,
         visuals,
@@ -74,83 +72,51 @@ pub(crate) fn run_worker(
         subtitle_ahead: None,
         wanted,
     };
+    // The player asks for this once it started the engine; what comes later is a warning of the track.
+    if let Ok(mut snap) = worker.snapshot.lock() {
+        snap.audio_warning = worker.audio.warning().map(str::to_string);
+    }
+    let mut wait = None;
     loop {
-        let cmd = if worker.is_idle() {
-            match rx.recv() {
-                Ok(cmd) => Some(cmd),
-                Err(_) => break,
-            }
-        } else {
-            let timeout = worker.next_wait();
-            match rx.recv_timeout(timeout) {
-                Ok(cmd) => Some(cmd),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
+        let first = match wait {
+            // Nothing is left to do until a command comes.
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => rx.recv_timeout(wait),
         };
-        if let Some(cmd) = cmd {
-            if !worker.handle(cmd) {
-                break;
-            }
-            let mut handled = 1;
-            while let Ok(more) = rx.try_recv() {
-                if !worker.handle(more) {
-                    return;
-                }
-                handled += 1;
-            }
-            if let Ok(mut snap) = worker.snapshot.lock() {
-                snap.handled += handled;
-            }
+        if matches!(first, Err(RecvTimeoutError::Disconnected))
+            || !worker.handle_all(first.ok(), &rx)
+        {
+            return;
         }
-        worker.step();
+        wait = worker.step();
     }
 }
 
 impl Worker {
-    fn is_idle(&self) -> bool {
-        self.media.is_none() || self.paused
+    /// Handles `first` and the commands that wait after it, and returns whether the worker goes on.
+    fn handle_all(&mut self, first: Option<Command>, rx: &Receiver<Command>) -> bool {
+        let mut handled = 0;
+        let mut waiting = first;
+        while let Some(command) = waiting {
+            waiting = rx.try_recv().ok();
+            handled += 1;
+            // Of seeks that come faster than the source moves, as while the progress bar is dragged, only the last counts.
+            let outdated = matches!(command, Command::Seek { .. })
+                && matches!(waiting, Some(Command::Seek { .. }));
+            if !outdated && !self.handle(command) {
+                return false;
+            }
+        }
+        if handled > 0
+            && let Ok(mut snap) = self.snapshot.lock()
+        {
+            snap.handled += handled;
+        }
+        true
     }
 
-    /// The worker only needs a short wait if the next step can read a packet.
-    fn needs_packet(&self, media: &OpenedMedia) -> bool {
-        if media.eof || media.video_queue.len() >= 16 {
-            return false;
-        }
-        let pending = media
-            .pending_audio
-            .len()
-            .saturating_sub(media.pending_offset);
-        let need_audio = media.audio.is_some()
-            && pending == 0
-            && self.audio.queued_frames() < self.audio.target_frames();
-        // Interleaved video may need more packets while audio is ahead. Limit the backlog to two seconds of stereo samples.
-        let need_video = media.video.is_some()
-            && media.video_queue.len() < 6
-            && pending < self.audio.sample_rate() as usize * 4;
-        need_audio || need_video
-    }
-
-    fn next_wait(&self) -> Duration {
-        let Some(media) = &self.media else {
-            return Duration::from_millis(16);
-        };
-        if self.paused {
-            return Duration::from_millis(16);
-        }
-        if self.needs_packet(media) {
-            return Duration::from_millis(1);
-        }
-        if let Some(&(next_pts, _)) = media.video_queue.front() {
-            let clock = self.current_clock_for(media);
-            let remaining = ((next_pts - clock) / self.speed.max(0.1)).clamp(0.001, 0.008);
-            return Duration::from_secs_f64(remaining);
-        }
-        Duration::from_millis(4)
-    }
-
-    fn handle(&mut self, cmd: Command) -> bool {
-        match cmd {
+    fn handle(&mut self, command: Command) -> bool {
+        match command {
             Command::Load { seq, source } => self.load(seq, &source),
             Command::Play => self.set_paused(false),
             Command::Pause => self.set_paused(true),
@@ -160,15 +126,16 @@ impl Worker {
             Command::SetSpeed(rate) => self.set_speed(rate),
             Command::SelectAudio(index) => self.select_audio(index),
             Command::SetSubtitleDelay(delay) => self.set_subtitle_delay(delay),
+            Command::Draw => {}
             Command::Stop => self.stop(),
             Command::Shutdown => return false,
         }
         true
     }
-}
 
-fn push_warning(snapshot: &Mutex<Snapshot>, seq: u64, warning: Warning) {
-    if let Ok(mut snap) = snapshot.lock() {
-        snap.warnings.push((seq, warning));
+    fn warn(&self, seq: u64, warning: Warning) {
+        if let Ok(mut snap) = self.snapshot.lock() {
+            snap.warnings.push((seq, warning));
+        }
     }
 }

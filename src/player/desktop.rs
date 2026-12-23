@@ -5,14 +5,13 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use ffplayx::engine::{Engine, Failure, NETWORK_TIMEOUT_S, Warning};
 
-use super::local::{is_media, is_playlist, read_text};
-use super::open::Import;
-use super::remote::fetch_subtitle;
-use super::{Media, Pick, Player, format_time};
+use super::local::{is_media, is_playlist, read_playlist};
+use super::open::{Import, files_skipped, playlists_skipped};
+use super::{Media, Pick, Player};
 use crate::cli::Launch;
 use crate::files;
 use crate::i18n::t;
-use crate::playlist::format::{self, Item};
+use crate::playlist::format::Item;
 
 mod poll;
 
@@ -66,17 +65,11 @@ impl Player {
             }
             return;
         };
-        self.subtitles.set(Vec::new());
-        self.caption.set(None);
-        self.subtitle_delay.set(0.0);
+        self.reset_track();
         self.active_cues.set(Vec::new());
         self.contents.set(ffplayx::engine::Contents::default());
         self.audio_stream.set(None);
         self.frame_step.set(None);
-        if self.ab_loop.peek().is_some() {
-            self.ab_loop.set(None);
-        }
-        self.show_cover();
 
         let source = match &entry.media {
             Media::Missing => {
@@ -127,47 +120,14 @@ impl Player {
     }
 
     fn on_desktop_ready(mut self, snap: ffplayx::engine::Snapshot) {
-        if *self.loading.peek() {
-            self.loading.set(false);
-            if !self.skipped.peek().is_empty() {
-                self.skipped.set(Vec::new());
-            }
-            if self.message.peek().is_some() {
-                self.message.set(None);
-            }
-        }
+        self.end_loading();
         self.video_size.set(snap.video_size);
-        if snap.has_picture != *self.has_picture.peek() {
-            self.has_picture.set(snap.has_picture);
-            self.sync_layers();
-        }
-        self.duration.set(snap.duration);
-        if snap.duration.is_finite() {
-            let pos = self.playlist.peek().position();
-            if let Some(entry) = self.playlist.write().items_mut().nth(pos) {
-                entry.duration = Some(snap.duration);
-            }
-        }
+        self.set_has_picture(snap.has_picture);
         self.add_embedded_subtitles(snap.contents.subtitles.clone());
         self.contents.set(snap.contents);
         self.audio_stream.set(snap.audio_stream);
         self.frame_step.set(snap.frame_step);
-
-        let start = *self.pending_start.peek();
-        if let Some(start) = start {
-            self.pending_start.set(None);
-            if !snap.duration.is_finite() {
-                self.warn(t!("this media has no known length to jump in"));
-            } else if start >= snap.duration {
-                self.warn(t!(
-                    "start time {time} is past the end of the track ({length})",
-                    time = format_time(start),
-                    length = format_time(snap.duration)
-                ));
-            } else {
-                self.seek_to(start);
-            }
-        }
+        self.take_duration(snap.duration);
     }
 
     pub(super) fn pick_desktop(self, pick: Pick) {
@@ -191,141 +151,60 @@ impl Player {
         });
     }
 
-    pub fn open_cli(mut self, launch: Launch) {
-        let requested = launch.requested;
-        if let Some(visuals) = requested.visuals.clone() {
-            self.visuals.set(visuals);
-            self.sync_layers();
-        }
-        if let Some(rate) = requested.speed {
-            self.apply_speed(rate);
-        }
-        if let Some(volume) = requested.volume {
-            self.set_volume(volume);
-        }
-        let has_local = !launch.local_targets.is_empty() || launch.local_playlist.is_some();
-        if !has_local {
-            self.open_requested(requested);
+    /// Opens what the command line asks for: its files and folders, or its playlist, and then its web addresses, as one new playlist.
+    pub fn open_cli(self, launch: Launch) {
+        if launch.local_targets.is_empty() && launch.local_playlist.is_none() {
+            self.open_requested(launch.requested);
             return;
         }
-        spawn_forever(async move {
-            let mut problems = requested.problems;
-            let mut items = Vec::new();
-            let mut subtitles = Vec::new();
-            let mut base_dir = None;
+        self.apply_requested(&launch.requested);
+        spawn_forever(self.open_local(launch));
+    }
 
-            if let Some(pl_path) = launch.local_playlist {
-                base_dir = pl_path.parent().map(PathBuf::from);
-                match read_text(&pl_path)
-                    .await
-                    .and_then(|text| format::parse(&pl_path.to_string_lossy(), &text))
-                {
-                    Ok(parsed) => items = parsed,
-                    Err(err) => {
-                        problems.push(t!("cannot import the playlist: {reason}", reason = err));
-                    }
+    async fn open_local(mut self, launch: Launch) {
+        let mut import = Import::default();
+        let mut items = Vec::new();
+        let mut paths = Vec::new();
+        let playlist = launch.local_playlist.map(|path| (path, Vec::new()));
+        let mut listed = playlist.is_some() || launch.requested.playlist.is_some();
+        for (is_list, (path, subtitles)) in playlist
+            .into_iter()
+            .map(|p| (true, p))
+            .chain(launch.local_targets.into_iter().map(|t| (false, t)))
+        {
+            let name = path.to_string_lossy().into_owned();
+            if is_list || !listed && is_playlist(&name) && path.is_file() {
+                listed = true;
+                import.base_dir = path.parent().map(PathBuf::from);
+                match read_playlist(&path, &name).await {
+                    Ok(read) => items.extend(read),
+                    Err(err) => import.problems.push(err),
                 }
-            } else if let Some(url) = &requested.playlist {
-                self.open_requested(crate::address::Requested {
-                    playlist: Some(url.clone()),
-                    ..Default::default()
-                });
+                continue;
             }
+            import.fetch_subtitles(&name, &subtitles).await;
+            paths.push(path);
+        }
 
-            let mut raw_paths = Vec::new();
-            for (target, attached) in launch.local_targets {
-                if target.is_file() && is_playlist(&target.to_string_lossy()) && items.is_empty() {
-                    base_dir = target.parent().map(PathBuf::from);
-                    match read_text(&target)
-                        .await
-                        .and_then(|text| format::parse(&target.to_string_lossy(), &text))
-                    {
-                        Ok(parsed) => items.extend(parsed),
-                        Err(err) => {
-                            problems.push(t!("cannot import the playlist: {reason}", reason = err))
-                        }
-                    }
-                    continue;
-                }
-                let loc = target.to_string_lossy().into_owned();
-                for sub in attached {
-                    match fetch_subtitle(&sub).await {
-                        Ok(s) => subtitles.push((loc.clone(), s)),
-                        Err(err) => problems.push(err),
-                    }
-                }
-                raw_paths.push(target);
+        let (picked, mut skipped) = files::from_paths(paths);
+        let mut more_playlists = 0;
+        for file in picked {
+            // As in the window, a playlist inside a folder is left alone, only the first one given imports, and a file that is of no use is said to be skipped.
+            if is_playlist(&file.path) {
+                more_playlists += usize::from(!file.from_folder);
+                continue;
             }
-
-            let (picked, mut skipped) = files::from_paths(raw_paths);
-            let mut more_playlists = 0;
-            for p in &picked {
-                self.picked.write().push(p.clone());
-                // As in the window, a playlist inside a folder is left alone, and only the first one given imports.
-                if is_playlist(&p.path) {
-                    more_playlists += usize::from(!p.from_folder);
-                    continue;
-                }
-                if crate::subtitle::has_subtitle_extension(&p.path) {
-                    continue;
-                }
-                // As in the window, a file that is none of these is skipped and said to be.
-                if is_media(p) {
-                    let loc = p.file.to_string_lossy().into_owned();
-                    items.push(Item {
-                        location: loc,
-                        title: None,
-                        duration: None,
-                        subtitles: Vec::new(),
-                    });
-                } else {
-                    skipped += 1;
-                }
+            if is_media(&file) {
+                items.push(Item::at(file.file.to_string_lossy().into_owned()));
+            } else if !crate::subtitle::has_subtitle_extension(&file.path) {
+                skipped += 1;
+                continue;
             }
-            if skipped > 0 {
-                problems.push(t!(
-                    "files skipped: {count}; they are not media, subtitles, or playlists, or could not be read",
-                    count = skipped
-                ));
-            }
-            problems.extend(super::open::playlists_skipped(more_playlists));
-            for (url_text, sub_texts) in &requested.media {
-                match super::web_address(url_text) {
-                    Ok(url) => {
-                        for sub in sub_texts {
-                            match fetch_subtitle(sub).await {
-                                Ok(s) => subtitles.push((url.clone(), s)),
-                                Err(err) => problems.push(err),
-                            }
-                        }
-                        items.push(Item {
-                            location: url,
-                            title: None,
-                            duration: None,
-                            subtitles: Vec::new(),
-                        });
-                    }
-                    Err(err) => problems.push(err),
-                }
-            }
-            if items.is_empty() {
-                if !problems.is_empty() {
-                    self.fail(problems.join("; "));
-                }
-                return;
-            }
-            self.pending_start.set(requested.start);
-            self.import(
-                items,
-                Import {
-                    shuffle: requested.shuffle,
-                    repeat: requested.repeat,
-                    subtitles,
-                    problems,
-                    base_dir,
-                },
-            );
-        });
+            self.picked.write().push(file);
+        }
+        import.problems.extend(files_skipped(skipped));
+        import.problems.extend(playlists_skipped(more_playlists));
+        self.open_addresses(launch.requested, items, import).await;
     }
 }
 

@@ -2,16 +2,20 @@
 
 mod audio;
 mod decode;
+mod line;
 mod media;
 pub mod meta;
 mod payload;
 mod preview;
 mod problems;
 mod scale;
+mod shape;
 mod snapshot;
+mod sound;
 mod sub_ahead;
 pub mod subtitles;
 mod tempo;
+mod video;
 mod visuals;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -264,19 +268,35 @@ impl Engine {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.snapshot
-            .lock()
-            .is_ok_and(|s| s.ready && !s.paused && !s.ended)
+        self.read_snapshot(Snapshot::playing)
     }
 
-    /// Builds the next binary frame payload for the webview canvases, or `None` if unchanged, and how many milliseconds the webview may wait before it asks again.
+    /// Whether the window is in view, as far as its page asks for frames.
+    pub fn is_seen(&self) -> bool {
+        self.visuals.is_seen()
+    }
+
+    /// Builds the next binary frame payload and gives the delay before asking again.
+    /// `None` means no change yet. Only `FRAME_KIND_IDLE` stops the page's loop.
     pub fn next_frame(&self, query: FrameQuery) -> (Option<Vec<u8>>, u32) {
         let start = Instant::now();
-        let playing = self.is_playing();
+        let (playing, caught_up, duration) =
+            self.read_snapshot(|s| (s.playing(), self.caught_up(s), s.duration));
+        if !self.visuals.request_draw(&query, duration) {
+            return (Some(vec![FRAME_KIND_IDLE]), 0);
+        }
+        // Asked before the picture is looked for, as one that comes in between is found by the next request only.
+        let drawing = self.visuals.is_drawing_video();
         let (payload, wait_ms) = self.visuals.next_payload(query, playing, &self.tap);
         if payload.is_some() {
             self.last_gen_us
                 .store(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        } else if self.visuals.needs_video(&query, playing) {
+            self.send(Command::Draw);
+            return (None, 0);
+        } else if !playing && caught_up && !drawing {
+            // The page may wake before the worker handles play, load, or seek. Parking on the old snapshot would lose that wake.
+            return (Some(vec![FRAME_KIND_IDLE]), 0);
         }
         (payload, wait_ms)
     }

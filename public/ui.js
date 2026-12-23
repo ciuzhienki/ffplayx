@@ -2,6 +2,7 @@
 (() => {
 	const FUNCTIONS = {
 		watchActivity,
+		focusField,
 		nudgePopup,
 		watchMarquee,
 		watchSliders,
@@ -31,6 +32,10 @@
 				{ passive: true },
 			);
 		}
+	}
+
+	function focusField(id) {
+		document.getElementById(id)?.focus();
 	}
 
 	function nudgePopup(id, margin) {

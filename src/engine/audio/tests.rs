@@ -50,6 +50,95 @@ fn playing(frames: &[[f32; 2]]) -> Shared {
     }
 }
 
+impl AudioOut {
+    /// An output without a device, at 48 kHz, that plays what [`AudioOut::pump_silent`] asks for.
+    pub(in crate::engine) fn deviceless() -> Self {
+        let mut out = Self {
+            shared: Arc::new(Shared::new(48_000)),
+            stream: None,
+            warning: None,
+            end: 0,
+            stretches: VecDeque::new(),
+            tried: Instant::now(),
+        };
+        out.restart(0.0, 1.0);
+        out.set_paused(false);
+        out
+    }
+
+    /// Drops the queue for another rate, as another device may take, and returns the old one.
+    pub(in crate::engine) fn change_rate(&mut self, rate: u32) -> u32 {
+        let old = self.sample_rate();
+        self.shared.tap.set_rate(rate);
+        self.clear();
+        old
+    }
+}
+
+/// Plays `frames` frames of `out`, and returns its clock at the end of them.
+fn play(out: &mut AudioOut, frames: usize) -> f64 {
+    out.pump_silent(frames);
+    out.set_paused(true);
+    let clock = out.clock();
+    out.set_paused(false);
+    clock
+}
+
+#[track_caller]
+fn assert_near(time: f64, wanted: f64) {
+    assert!((time - wanted).abs() < 1e-6, "{time} is not {wanted}");
+}
+
+#[test]
+fn the_clock_counts_sound_and_silence_alike() {
+    let mut out = AudioOut::deviceless();
+    out.restart(10.0, 1.0);
+    assert_eq!(out.push(&[0.5; 9600]), 9600);
+    assert_eq!(out.push_silence(4800), 4800);
+    assert_eq!(out.queued_frames(), 9600);
+    assert_near(out.queued_to(), 10.2);
+    assert_near(play(&mut out, 4800), 10.1);
+    assert_near(play(&mut out, 2400), 10.15);
+    // The clock stands still once nothing is left to play.
+    assert_near(play(&mut out, 48_000), 10.2);
+    assert_eq!(out.queued_frames(), 0);
+}
+
+#[test]
+fn a_change_of_speed_counts_from_where_its_sound_begins() {
+    let mut out = AudioOut::deviceless();
+    out.push_silence(4800);
+    // Another 0.05 s of the old speed are filtered but not queued yet.
+    out.change_speed(2400, 2.0);
+    out.push_silence(2400);
+    assert_near(out.queued_to(), 0.15);
+    out.push_silence(4800);
+    assert_near(out.queued_to(), 0.35);
+    assert_near(play(&mut out, 4800), 0.1);
+    assert_near(play(&mut out, 2400), 0.15);
+    assert_near(play(&mut out, 2400), 0.25);
+
+    // A change back before the first one is heard leaves nothing of it.
+    out.change_speed(0, 0.5);
+    out.change_speed(0, 1.0);
+    out.push_silence(4800);
+    assert_near(play(&mut out, 7200), 0.45);
+    assert_eq!(out.stretches.len(), 2);
+}
+
+#[test]
+fn a_restart_drops_the_queue() {
+    let mut out = AudioOut::deviceless();
+    out.push_silence(9600);
+    out.pump_silent(4800);
+    out.restart(7.0, 1.5);
+    assert_eq!(out.queued_frames(), 0);
+    assert_eq!(out.missing_frames(), 12_000);
+    out.push_silence(4800);
+    assert_eq!(out.missing_frames(), 7200);
+    assert_near(play(&mut out, 4800), 7.15);
+}
+
 #[test]
 fn the_queue_keeps_whole_frames_up_to_its_capacity() {
     let mut queue = Queue::new(2);
@@ -69,7 +158,7 @@ fn stereo_output_scales_by_volume_and_silences_extra_channels() {
     let mut out = [9.0; 6];
     shared.fill_output(&mut out, 3, std::convert::identity);
     assert_eq!(out, [0.1, -0.2, 0.0, 0.3, 0.4, 0.0]);
-    assert_eq!(shared.played_frames.load(Ordering::Relaxed), 2);
+    assert_eq!(shared.tap.write_cursor(), 2);
 
     // The visualizers get the samples before the volume.
     let (mut l, mut r) = (Vec::new(), Vec::new());
@@ -83,7 +172,7 @@ fn integer_output_clips_and_pads_in_the_device_format() {
     let mut signed_out = [1i16; 6];
     shared.fill_output(&mut signed_out, 2, signed);
     assert_eq!(signed_out, [32767, -32767, 8191, -8191, 0, 0]);
-    assert_eq!(shared.played_frames.load(Ordering::Relaxed), 2);
+    assert_eq!(shared.tap.write_cursor(), 2);
 
     let shared = playing(&[[3.0, -3.0]]);
     let mut unsigned_out = [0u16; 6];
@@ -100,7 +189,7 @@ fn mono_output_mixes_both_channels_and_an_empty_queue_plays_silence() {
     let mut out = [9.0; 3];
     shared.fill_output(&mut out, 1, std::convert::identity);
     assert_eq!(out, [0.2, 0.0, 0.0]);
-    assert_eq!(shared.played_frames.load(Ordering::Relaxed), 1);
+    assert_eq!(shared.tap.write_cursor(), 1);
 }
 
 #[test]
@@ -110,14 +199,14 @@ fn paused_or_muted_output_is_silent() {
     let mut out = [9.0; 2];
     shared.fill_output(&mut out, 2, std::convert::identity);
     assert_eq!(out, [0.0; 2]);
-    assert_eq!(shared.played_frames.load(Ordering::Relaxed), 0);
+    assert_eq!(shared.tap.write_cursor(), 0);
 
     shared.paused.store(false, Ordering::Relaxed);
     shared.muted.store(true, Ordering::Relaxed);
     shared.fill_output(&mut out, 2, std::convert::identity);
     assert_eq!(out, [0.0; 2]);
     // Muted output still plays on, so the clock and the visualizers move.
-    assert_eq!(shared.played_frames.load(Ordering::Relaxed), 1);
+    assert_eq!(shared.tap.write_cursor(), 1);
 }
 
 /// How far, in milliseconds, the end of the window strays from where the output is, with a reader at 60 Hz and an output that takes 512 frames at 48 kHz, each callback `late` seconds after its block is due: by the time since the last block, and by whole blocks as before.

@@ -12,6 +12,16 @@ pub struct Item {
     pub subtitles: Vec<String>,
 }
 
+impl Item {
+    /// An entry of which only the location is known.
+    pub fn at(location: String) -> Self {
+        Self {
+            location,
+            ..Self::default()
+        }
+    }
+}
+
 const SUB_FILE: &str = "#EXTVLCOPT:sub-file=";
 
 /// Parses a playlist named `name` with content `text`.

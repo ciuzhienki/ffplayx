@@ -2,6 +2,7 @@
 //!
 //! This crate has no browser or UI dependency, so the standalone player and a future content script can share it.
 
+mod background;
 mod bars;
 mod catch_up;
 mod chroma;
@@ -20,6 +21,7 @@ mod vectorscope;
 mod waves;
 mod windowed;
 
+pub(crate) use background::draw_until_ms;
 pub use bars::Bars;
 pub use catch_up::CatchUp;
 pub use chroma::Chroma;

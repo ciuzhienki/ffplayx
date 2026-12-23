@@ -69,43 +69,37 @@ pub(super) fn schedule(
     wait_ms: u32,
 ) -> Result<Pending, JsValue> {
     let target = target_window(preferred)?;
-    if !is_visible(&target) {
-        return target
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.as_ref().unchecked_ref(),
-                BACKGROUND_INTERVAL_MS,
-            )
-            .map(|id| Pending::Timer(target, id));
+    if wait_ms > 0 && is_visible(&target) {
+        set_timer(target, arm_raf, wait_ms as i32)
+    } else {
+        schedule_immediate(callback, preferred)
     }
-    if wait_ms > 0 {
-        return target
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                arm_raf.as_ref().unchecked_ref(),
-                wait_ms as i32,
-            )
-            .map(|id| Pending::Timer(target, id));
-    }
-    request_frame(&target, callback)
 }
 
 /// Schedules `callback` on the next animation frame of `preferred` or else of the page, or on a timer while both are hidden.
 ///
-/// Hidden pages get no animation frames, yet the visuals may still be needed, for example by a picture-in-picture window. Browsers do not throttle timers of pages that play audio.
+/// Prefer a visible picture-in-picture window. While both windows are hidden, the scope only asks for timers until the background drawing deadline.
 pub(super) fn schedule_immediate(
     callback: &FrameCallback,
     preferred: Option<&Window>,
 ) -> Result<Pending, JsValue> {
     let target = target_window(preferred)?;
     if is_visible(&target) {
-        request_frame(&target, callback)
-    } else {
         target
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.as_ref().unchecked_ref(),
-                BACKGROUND_INTERVAL_MS,
-            )
-            .map(|id| Pending::Timer(target, id))
+            .request_animation_frame(callback.as_ref().unchecked_ref())
+            .map(|id| Pending::Frame(target, id))
+    } else {
+        set_timer(target, callback, BACKGROUND_INTERVAL_MS)
     }
+}
+
+fn set_timer(window: Window, callback: &FrameCallback, ms: i32) -> Result<Pending, JsValue> {
+    window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            ms,
+        )
+        .map(|id| Pending::Timer(window, id))
 }
 
 /// Schedules `callback` for the next frame of `video`, or returns `None` if the browser lacks `requestVideoFrameCallback` or would not call it because the page is hidden.
@@ -133,13 +127,7 @@ fn cancel_video_frame(video: &HtmlVideoElement, id: u32) {
     }
 }
 
-fn request_frame(window: &Window, callback: &FrameCallback) -> Result<Pending, JsValue> {
-    window
-        .request_animation_frame(callback.as_ref().unchecked_ref())
-        .map(|id| Pending::Frame(window.clone(), id))
-}
-
-fn is_visible(window: &Window) -> bool {
+pub(super) fn is_visible(window: &Window) -> bool {
     window.document().is_some_and(|d| !d.hidden())
 }
 
