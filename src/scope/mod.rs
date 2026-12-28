@@ -2,6 +2,7 @@
 //!
 //! It depends on `web-sys` only, so both the player page and a future content script can attach it to any `<audio>` or `<video>` element.
 
+mod joint;
 mod layer;
 mod schedule;
 use schedule::NextPlan;
@@ -19,9 +20,10 @@ use web_sys::{
     Event, EventTarget, HtmlCanvasElement, HtmlMediaElement, HtmlVideoElement, ResizeObserver,
 };
 
+use joint::Joint;
 use layer::{Canvas, Layer, Mix, context_2d};
 use schedule::{FrameCallback, Pending, schedule, schedule_immediate, schedule_video_frame};
-use tap::Tap;
+use tap::{MAX_WINDOW, Tap};
 use volume::Volumes;
 
 type EventListener = Closure<dyn FnMut(Event)>;
@@ -125,6 +127,7 @@ impl Scope {
                 tap: Tap::new(media)?,
                 media: media.clone(),
                 volumes: Volumes::default(),
+                joint: Joint::default(),
                 stage: Stage::default(),
                 last_time: None,
                 hidden_until: None,
@@ -258,6 +261,7 @@ impl Scope {
         {
             let mut state = self.draws.state.borrow_mut();
             state.stage.restart();
+            state.joint.reset();
             state.last_time = None;
         }
         self.wake();
@@ -319,10 +323,27 @@ fn now() -> f64 {
         .map_or(0.0, |p| p.now())
 }
 
+/// Reads the newest `len` samples or more as they were before the volume, without the silence of a pause.
+fn listen(
+    tap: &Tap,
+    volumes: &Volumes,
+    joint: &mut Joint,
+    now: f64,
+    len: usize,
+    [left, right]: [&mut Vec<f32>; 2],
+) {
+    tap.read(len, left, right);
+    for channel in [&mut *left, &mut *right] {
+        volumes.undo(now, tap.sample_rate(), channel);
+    }
+    joint.join(tap.frame(), left, right);
+}
+
 struct State {
     tap: Tap,
     media: HtmlMediaElement,
     volumes: Volumes,
+    joint: Joint,
     stage: Stage<Canvas>,
     last_time: Option<f64>,
     /// Set once when the last visible window hides, even across track changes.
@@ -361,7 +382,11 @@ impl State {
 
     fn tick(&mut self, now: f64) {
         let playing = !self.media.paused() && !self.media.ended();
-        let elapsed = if playing && !self.stage.layers.is_empty() {
+        let volume = self.media.volume() as f32;
+        self.volumes.note(now, volume);
+        // The picture waits for the sound after a pause, and then catches up with what came before this frame.
+        let resumed = self.pass_pause(now, playing);
+        let elapsed = if playing && !self.joint.is_waiting() && !self.stage.layers.is_empty() {
             self.last_time
                 .replace(now)
                 .map_or(0.0, |last| (now - last).max(0.0) / 1000.0)
@@ -373,19 +398,15 @@ impl State {
         self.clock.push(elapsed);
         self.stage.lock(self.clock.frame());
         self.stage.fit(layer::fit);
-        let volume = self.media.volume() as f32;
-        self.volumes.note(now, volume);
         self.stage.set_volume(volume);
         // FFplay freezes the picture while paused; skip audio reads between columns.
-        if playing {
+        if playing && !self.joint.is_waiting() {
             let sample_rate = self.tap.sample_rate();
-            let (tap, volumes) = (&self.tap, &self.volumes);
-            self.stage.step(elapsed, sample_rate, |len, left, right| {
-                tap.read(len, left, right);
-                for channel in [left, right] {
-                    volumes.undo(now, sample_rate, channel);
-                }
-            });
+            let (tap, volumes, joint) = (&self.tap, &self.volumes, &mut self.joint);
+            self.stage
+                .step(elapsed + resumed, sample_rate, |len, left, right| {
+                    listen(tap, volumes, joint, now, len, [left, right]);
+                });
         }
         let mut failure = None;
         for (i, layer) in self.stage.layers.iter_mut().enumerate() {
@@ -401,6 +422,34 @@ impl State {
             self.fail("draw picture-in-picture", &err);
         }
         self.draw_ms = crate::scope::now() - now;
+    }
+
+    /// Keeps the sound at a pause, and looks for the first after it. Returns the seconds of it that came before this frame.
+    fn pass_pause(&mut self, now: f64, playing: bool) -> f64 {
+        let due = if playing {
+            self.joint.is_waiting()
+        } else {
+            !self.joint.is_waiting() || self.joint.is_ending()
+        };
+        if self.stage.layers.is_empty() || !due {
+            return 0.0;
+        }
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let (tap, volumes, joint) = (&self.tap, &self.volumes, &mut self.joint);
+        listen(
+            tap,
+            volumes,
+            joint,
+            now,
+            MAX_WINDOW,
+            [&mut left, &mut right],
+        );
+        if !playing {
+            joint.pause(&left, &right);
+            return 0.0;
+        }
+        let heard = joint.hear(tap.frame(), self.media.current_time(), &left, &right);
+        heard.unwrap_or(0) as f64 / f64::from(tap.sample_rate())
     }
 
     fn fail(&mut self, what: &'static str, err: &JsValue) {

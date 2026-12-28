@@ -54,6 +54,11 @@ impl SampleTap {
         self.write_pos.load(Ordering::Relaxed)
     }
 
+    /// How many frames the output took so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.write_pos.load(Ordering::Acquire)
+    }
+
     #[inline]
     pub(super) fn store_at(&self, pos: u64, l: f32, r: f32) {
         let slot = (pos as usize) & (TAP_FRAMES - 1);

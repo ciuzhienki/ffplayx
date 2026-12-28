@@ -97,7 +97,7 @@ impl SubStream {
 fn raw_start(input: &Input) -> Option<f64> {
     // SAFETY: reads a field of the format context that `input` owns.
     let start = unsafe { (*input.as_ptr()).start_time };
-    (start != ffi::AV_NOPTS_VALUE).then(|| start as f64 / TIME_BASE)
+    (start != ffi::AV_NOPTS_VALUE).then_some(start as f64 / TIME_BASE)
 }
 
 /// Returns the timestamp that the times of `input` count from. One before zero is the lead-in of a codec, which does not play.

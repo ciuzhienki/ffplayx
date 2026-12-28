@@ -37,6 +37,8 @@ struct LayersState {
     last_tick: Option<Tick>,
     /// Where the window of the last draw ended in the tap, which the next does not go back from.
     audio_end: u64,
+    /// Where the tap stood while playback was paused, until the output takes more sound.
+    paused_at: Option<u64>,
 }
 
 /// Shared visual renderer and video frame store between the decoder and the asset handler.
@@ -116,7 +118,7 @@ impl VisualHost {
     /// Milliseconds from the last request for visuals until the next period is due, by the clock that it gave, or `None` for video and while nothing plays.
     pub(crate) fn due_ms(&self) -> Option<f64> {
         let due = self.due_us.load(Ordering::Relaxed);
-        (due != NOT_DUE).then(|| due as f64 / 1000.0)
+        (due != NOT_DUE).then_some(due as f64 / 1000.0)
     }
 
     /// Returns the most recent screen height reported by the monitor or webview, in CSS pixels.
@@ -399,6 +401,13 @@ impl VisualHost {
             state.stage.repaint();
             state.last_tick = None;
         }
+        if !playing {
+            state.paused_at = Some(tap.written());
+        } else if state.paused_at.is_some_and(|at| at != tap.written()) {
+            state.paused_at = None;
+        }
+        // The device starts a little after playback does. Drawn before, the last sound would show again.
+        let playing = playing && state.paused_at.is_none();
         let elapsed = if playing {
             // The animation frames of the page come once per refresh of the display, where a request reaches the engine a little earlier or later each time.
             let tick = query

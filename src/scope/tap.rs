@@ -8,7 +8,7 @@ use web_sys::{
 
 /// Web Audio caps `AnalyserNode.fftSize` to this range.
 const MIN_WINDOW: usize = 32;
-const MAX_WINDOW: usize = 32768;
+pub(super) const MAX_WINDOW: usize = 32768;
 
 /// Routes a media element through Web Audio and exposes its recent stereo samples.
 pub(crate) struct Tap {
@@ -59,6 +59,11 @@ impl Tap {
 
     pub(crate) fn sample_rate(&self) -> f32 {
         self.context.sample_rate()
+    }
+
+    /// The frame that the context processes now.
+    pub(crate) fn frame(&self) -> u64 {
+        (self.context.current_time() * f64::from(self.sample_rate())).round() as u64
     }
 
     /// Reads the whole analyser window. The stage takes the newest samples of each channel.

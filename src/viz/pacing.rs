@@ -216,7 +216,7 @@ impl FrameClock {
             }
         }
         // Three gaps in four must be whole numbers of frames.
-        (whole * 4 >= self.gaps.len() * 3).then(|| time / frames)
+        (whole * 4 >= self.gaps.len() * 3).then_some(time / frames)
     }
 }
 

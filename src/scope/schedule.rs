@@ -20,10 +20,12 @@ pub(super) enum NextPlan {
 impl super::State {
     /// Returns how to schedule the next call, or `None` to wait for an event while paused.
     pub(super) fn next_schedule(&self) -> Option<NextPlan> {
-        if self.media.paused() || self.media.ended() {
-            return None;
-        }
         let preferred = self.mix_window();
+        if self.media.paused() || self.media.ended() {
+            // The last sound may still be on its way.
+            let ending = !self.stage.layers.is_empty() && self.joint.is_ending();
+            return ending.then_some(NextPlan::Visuals(preferred, 0));
+        }
         if !self.stage.layers.is_empty() {
             return Some(NextPlan::Visuals(preferred, self.stage.cadence.wait_ms()));
         }

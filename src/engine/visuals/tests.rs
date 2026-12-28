@@ -390,6 +390,29 @@ fn the_page_clock_steps_the_draws_however_soon_the_requests_come() {
 }
 
 #[test]
+fn after_a_pause_the_columns_wait_for_the_sound() {
+    let host = VisualHost::new();
+    let tap = tap_with_tone();
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    host.set_layer("steps", 0, Box::new(Steps(steps.clone())));
+    let ask = |ms: f64, playing| {
+        let query = FrameQuery {
+            page_ms: Some(ms),
+            ..QUERY
+        };
+        host.next_payload(query, playing, &tap);
+        steps.lock().unwrap().len()
+    };
+    ask(1000.0, true);
+    assert_eq!(ask(1020.0, true), 1);
+    ask(1040.0, false);
+    // The device has yet to take more sound.
+    assert_eq!([2000.0, 2020.0, 2040.0].map(|ms| ask(ms, true)), [1; 3]);
+    tap.push_frame(0.5, 0.5);
+    assert_eq!([2060.0, 2080.0, 2100.0].map(|ms| ask(ms, true)), [1, 2, 3]);
+}
+
+#[test]
 fn columns_lock_to_the_frame_of_the_display_for_every_layer() {
     let host = VisualHost::new();
     let tap = tap_with_tone();
