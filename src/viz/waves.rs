@@ -1,6 +1,7 @@
 //! A stereo oscilloscope. Both traces share a trigger so the time between them stays visible.
 
 use super::phosphor::{self, Phosphor};
+use super::reach::{Reach, is_past};
 use super::{Cadence, Frame, Samples, Visualizer};
 
 /// A sweep covers 20 ms whatever the display rate. Leave room in the tap for two more sweeps to find the trigger and for the stage to catch up.
@@ -16,6 +17,7 @@ pub struct Waves {
     cadence: Cadence,
     screen: Phosphor,
     trigger: Trigger,
+    reach: Reach,
 }
 
 #[derive(Default)]
@@ -101,16 +103,21 @@ impl Waves {
             cadence: Cadence::default(),
             screen: Phosphor::waveform(),
             trigger: Trigger::default(),
+            reach: Reach::default(),
         }
     }
 
-    /// Keep the peaks between pixel boundaries, even when many samples fall in a single column.
+    /// Keep the peaks between pixel boundaries, even when many samples fall in a single column. A wave over full scale leaves the picture and comes back, rather than run flat along the edge.
     fn trace(&mut self, ch: usize, channel: &[f32], start: f32, span: usize, size: (u32, u32)) {
         let (width, height) = size;
         let center = (height - 1) as f32 * 0.5;
+        let gain = self.reach.gain();
         let row = |s: f32| {
+            let s = s * gain;
             if s.is_finite() {
-                center - s.clamp(-1.0, 1.0) * center
+                // Far enough out that no glow comes back in.
+                let out = if is_past(s) { 8.0 * s.signum() } else { 0.0 };
+                center - s * center - out
             } else {
                 center
             }
@@ -131,19 +138,34 @@ impl Waves {
             // A bright fine core and a soft halo. Where the beam moves fast, spread its light over the height of the stroke.
             let rise = bottom - top;
             let light = 6.0 / (1.0 + 0.16 * rise).sqrt();
-            let first = top.ceil() as u32;
-            let last_row = bottom as u32;
-            self.screen.stroke(ch, x, first, last_row, light * 1.2);
+            // Of the stroke and the feather around it, only what lies in the picture.
+            let end_row = height as f32 - 1.0;
+            if top > end_row + 6.0 || bottom < -6.0 {
+                from = to;
+                last = end;
+                continue;
+            }
+            let inside = top <= end_row && bottom >= 0.0;
+            let first = top.max(0.0).ceil() as u32;
+            let last_row = bottom.max(0.0).min(end_row) as u32;
+            if inside {
+                self.screen.stroke(ch, x, first, last_row, light * 1.2);
+            }
             // Feather the two ends. Steep strokes also cast light to either side.
-            for y in first.saturating_sub(6)..first {
-                self.screen
-                    .stroke(ch, x, y, y, light * feather(top - y as f32));
+            if top > 0.0 {
+                for y in first.saturating_sub(6)..first.min(height) {
+                    self.screen
+                        .stroke(ch, x, y, y, light * feather(top - y as f32));
+                }
             }
-            for y in last_row + 1..=(last_row + 6).min(height - 1) {
-                self.screen
-                    .stroke(ch, x, y, y, light * feather(y as f32 - bottom));
+            if bottom < end_row {
+                let below = if bottom < 0.0 { 0 } else { last_row + 1 };
+                for y in below..=((bottom + 6.0) as u32).min(height - 1) {
+                    self.screen
+                        .stroke(ch, x, y, y, light * feather(y as f32 - bottom));
+                }
             }
-            if rise > 1.0 {
+            if inside && rise > 1.0 {
                 let halo = light * 0.18 * (1.0 - rise.recip());
                 for neighbor in [x.wrapping_sub(1), x + 1] {
                     self.screen.stroke(ch, neighbor, first, last_row, halo);
@@ -168,6 +190,7 @@ impl Waves {
         self.screen.fade(step);
         let window = self.window_len(size.0, size.1, samples.sample_rate);
         let (left, right) = samples.newest(window);
+        self.reach.note_samples([left, right]);
         let audible = |channel: &[f32]| {
             channel
                 .iter()
@@ -217,6 +240,10 @@ impl Visualizer for Waves {
         self.accumulate(samples, elapsed, frame);
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.reach.set_volume(volume);
+    }
+
     fn set_period(&mut self, period: f64) {
         self.cadence.set_period(period);
     }
@@ -225,6 +252,7 @@ impl Visualizer for Waves {
         self.cadence.reset();
         self.screen.clear();
         self.trigger = Trigger::default();
+        self.reach.reset();
     }
 }
 

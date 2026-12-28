@@ -152,3 +152,22 @@ fn uploads_cover_every_pixel_that_changes_as_a_trace_fades() {
         assert!(displayed.pixels() == frame.pixels(), "frame {i}");
     }
 }
+
+#[test]
+fn a_wave_over_full_scale_leaves_the_picture_without_a_line_along_the_edge() {
+    let mut visual = Waves::new();
+    let mut frame = Frame::new(200, 101);
+    // One cycle a sweep, which rises through zero in the middle.
+    let tone: Vec<f32> = (0..4800)
+        .map(|i| 3.0 * (std::f32::consts::TAU * 50.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    visual.draw(stereo(&tone, &tone), STEP, &mut frame);
+    // At the crest and the trough the wave is far outside.
+    for x in [50, 150] {
+        assert!((0..101).all(|y| frame.get(x, y) == [0; 3]), "{x}");
+    }
+    // Between them it crosses the whole picture.
+    for y in 0..101 {
+        assert!((80..120).any(|x| frame.get(x, y)[0] > 0), "{y}");
+    }
+}

@@ -171,6 +171,7 @@ impl Engine {
     }
 
     pub fn set_volume(&self, volume: f64) {
+        self.visuals.set_volume(volume as f32);
         self.send(Command::SetVolume(volume));
     }
 

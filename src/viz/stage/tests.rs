@@ -332,3 +332,131 @@ fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
         }
     }
 }
+
+/// How many rows at the top stay dark for a tone that peaks at `peak`, played at `volume`.
+fn dark_rows(mut visual: Box<dyn Visualizer + Send>, peak: f32, volume: f32) -> usize {
+    let mut frame = Frame::new(201, 201);
+    let tone: Vec<f32> = (0..16_384)
+        .map(|i| (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * peak)
+        .collect();
+    let samples = Samples {
+        left: &tone,
+        right: &tone,
+        sample_rate: 48_000.0,
+    };
+    visual.set_volume(volume);
+    // A spectrum learns its peak in the first step, whose glow fades in the next ones.
+    for _ in 0..20 {
+        visual.draw(samples, 0.5, &mut frame);
+    }
+    (0..201)
+        .take_while(|&y| (0..201).all(|x| frame.get(x, y) == [0; 3]))
+        .count()
+}
+
+#[test]
+fn a_lower_volume_brings_peaks_past_the_edge_into_the_picture_and_leaves_no_margin() {
+    use crate::viz::{Bars, Persistence, Vectorscope, Waves};
+
+    let amplitudes: [fn() -> Box<dyn Visualizer + Send>; 2] =
+        [|| Box::new(Vectorscope::new()), || Box::new(Waves::new())];
+    for create in amplitudes {
+        // Sound within full scale looks the same at every volume, and fills the picture.
+        for volume in [1.0, 0.5, 0.0] {
+            assert!(dark_rows(create(), 1.0, volume) <= 1);
+            assert!(dark_rows(create(), 1.25, volume) <= 1);
+        }
+        assert_eq!(dark_rows(create(), 0.5, 1.0), dark_rows(create(), 0.5, 0.2));
+    }
+    let spectra: [fn() -> Box<dyn Visualizer + Send>; 2] =
+        [|| Box::new(Bars::new()), || Box::new(Persistence::new())];
+    for create in spectra {
+        // A quiet tone stays as it is. One past the top comes down to it and no further.
+        assert_eq!(dark_rows(create(), 0.1, 1.0), dark_rows(create(), 0.1, 0.2));
+        assert!(dark_rows(create(), 0.1, 1.0) > 5);
+        assert!(dark_rows(create(), 3.9, 0.01) <= 5);
+    }
+}
+
+#[test]
+fn a_master_clipped_at_full_scale_reaches_the_edge_at_every_volume() {
+    use crate::viz::clipped::clipped_master;
+    use crate::viz::{Vectorscope, Waves};
+
+    let rate = 8000.0;
+    let [left, right] = clipped_master(rate, 6.0);
+    let flat = right
+        .windows(3)
+        .filter(|w| w.iter().all(|s| s.abs() == 1.0));
+    assert!(flat.count() > 100);
+
+    let visuals: [fn() -> Box<dyn Visualizer + Send>; 2] =
+        [|| Box::new(Vectorscope::new()), || Box::new(Waves::new())];
+    for create in visuals {
+        let [full, half, none] = [1.0, 0.5, 0.0].map(|volume| {
+            let mut visual = create();
+            visual.set_volume(volume);
+            let mut frame = Frame::new(320, 201);
+            let mut reached = false;
+            // The loudest two seconds, in steps of 20 ms.
+            for end in (16_000..32_000).step_by(160) {
+                let samples = Samples {
+                    left: &left[..end],
+                    right: &right[..end],
+                    sample_rate: rate,
+                };
+                visual.draw(samples, 0.02, &mut frame);
+                reached |= (0..320).any(|x| frame.get(x, 200) != [0; 3]);
+            }
+            assert!(reached, "at volume {volume}");
+            frame.pixels().to_vec()
+        });
+        assert!(full == half && full == none);
+    }
+}
+
+#[test]
+fn a_clipped_master_draws_no_line_along_the_edge() {
+    use crate::viz::clipped::clipped_master;
+    use crate::viz::{Vectorscope, Waves};
+
+    let rate = 48_000.0;
+    let [left, right] = clipped_master(rate, 2.0);
+    let visuals: [Box<dyn Visualizer + Send>; 2] =
+        [Box::new(Vectorscope::new()), Box::new(Waves::new())];
+    for mut visual in visuals {
+        let mut frame = Frame::new(320, 201);
+        for end in (36_000..60_000).step_by(960) {
+            let samples = Samples {
+                left: &left[..end],
+                right: &right[..end],
+                sample_rate: rate,
+            };
+            // Without the glow of the sweeps before.
+            visual.reset();
+            visual.draw(samples, 0.02, &mut frame);
+            let lit = |x: u32, y: u32| frame.get(x, y).into_iter().max().unwrap() > 128;
+            // The sides of the vectorscope lie 100 columns from the middle.
+            let along = [
+                longest((0..320).map(|x| lit(x, 0))),
+                longest((0..320).map(|x| lit(x, 200))),
+                longest((0..201).map(|y| lit(59, y))),
+                longest((0..201).map(|y| lit(260, y))),
+            ];
+            assert!(along[..2].iter().all(|&run| run < 16), "{along:?} at {end}");
+            if visual.window_len(320, 201, rate) < 1000 {
+                assert!(along[2..].iter().all(|&run| run < 16), "{along:?} at {end}");
+            }
+        }
+    }
+}
+
+fn longest(lit: impl Iterator<Item = bool>) -> usize {
+    let mut run = 0;
+    lit.map(|lit| {
+        run = if lit { run + 1 } else { 0 };
+        run
+    })
+    .max()
+    .unwrap_or(0)
+}

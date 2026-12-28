@@ -1,7 +1,10 @@
 //! The persistence spectrum: where the spectrum has been lately, glowing like the phosphor of an analog screen.
 
+use std::cell::Cell;
+
 use super::low_band::LogSpectrum;
 use super::phosphor::{self, Phosphor};
+use super::reach::Reach;
 use super::{Cadence, Frame, Samples, Visualizer};
 
 /// The decibels from the top of the picture to its bottom; FFplay shows 96 dB, from level 255 down to level 1.
@@ -22,6 +25,7 @@ pub struct Persistence {
     cadence: Cadence,
     spectrum: LogSpectrum,
     screen: Phosphor,
+    reach: Reach,
 }
 
 impl Persistence {
@@ -32,6 +36,7 @@ impl Persistence {
             cadence: Cadence::default(),
             spectrum: LogSpectrum::new(),
             screen: Phosphor::default(),
+            reach: Reach::default(),
         }
     }
 
@@ -41,14 +46,11 @@ impl Persistence {
         self
     }
 
-    /// Returns the row from the bottom, between pixels, of a level on the scale of FFplay, or `None` below the bottom.
+    /// Returns the row from the bottom, between pixels, of a level on the scale of FFplay, or `None` for silence. It may lie past either edge, where the trace leaves the picture.
     fn row(level: f32, height: u32) -> Option<f32> {
         let top = (height - 1) as f32;
         let db = 40.0 * (level / 255.0).log10() - HEADROOM_DB;
-        if db < -RANGE_DB {
-            return None;
-        }
-        Some(((1.0 + db / RANGE_DB) * top).clamp(0.0, top))
+        db.is_finite().then_some((1.0 + db / RANGE_DB) * top)
     }
 
     /// Lays the trace of channel `ch` into the glow of `screen`: each step to the next column draws the line between their rows, and a steep line, which the beam crosses fast, glows less.
@@ -58,9 +60,10 @@ impl Persistence {
         (width, height): (u32, u32),
         level_at: impl Fn(usize) -> f32,
     ) {
-        let mut last: Option<u32> = None;
+        let mut last: Option<i32> = None;
+        let end = height as i32 - 1;
         for x in 0..width {
-            let row = Self::row(level_at(x as usize), height).map(|r| r as u32);
+            let row = Self::row(level_at(x as usize), height).map(|r| r.floor() as i32);
             let Some(row) = row else {
                 last = None;
                 continue;
@@ -71,7 +74,10 @@ impl Persistence {
             };
             last = Some(row);
             let each = DEPOSIT / (hi - lo + 1) as f32;
-            screen.deposit(ch, x, height - 1 - hi, height - 1 - lo, each);
+            let (lo, hi) = (lo.max(0), hi.min(end));
+            if lo <= hi {
+                screen.deposit(ch, x, (end - hi) as u32, (end - lo) as u32, each);
+            }
         }
     }
 
@@ -87,9 +93,18 @@ impl Persistence {
         self.screen.fit(width, height);
         self.screen.fade(step);
         let levels = self.spectrum.analyze(samples, height, width);
+        // Levels are the square roots of magnitudes.
+        let gain = self.reach.gain().sqrt();
+        let peak = Cell::new(0.0f32);
         for (ch, level_at) in levels.into_iter().enumerate() {
-            Self::trace(&mut self.screen, ch, (width, height), level_at);
+            Self::trace(&mut self.screen, ch, (width, height), |x| {
+                let level = level_at(x);
+                peak.set(level.max(peak.get()));
+                level * gain
+            });
         }
+        let top = 255.0 * 10f32.powf(HEADROOM_DB / 40.0);
+        self.reach.note((peak.get() / top).powi(2));
         true
     }
 }
@@ -127,6 +142,10 @@ impl Visualizer for Persistence {
         self.spectrum.high.set_reference_rate(rate);
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.reach.set_volume(volume);
+    }
+
     fn set_period(&mut self, period: f64) {
         self.cadence.set_period(period);
     }
@@ -134,6 +153,7 @@ impl Visualizer for Persistence {
     fn reset(&mut self) {
         self.cadence.reset();
         self.screen.clear();
+        self.reach.reset();
     }
 }
 

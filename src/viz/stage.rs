@@ -156,6 +156,7 @@ impl<T> Layer<T> {
 pub struct Stage<T> {
     pub layers: Vec<Layer<T>>,
     pub cadence: Cadence,
+    volume: f32,
     left: Vec<f32>,
     right: Vec<f32>,
 }
@@ -165,6 +166,7 @@ impl<T> Default for Stage<T> {
         Self {
             layers: Vec::new(),
             cadence: Cadence::default(),
+            volume: 1.0,
             left: Vec::new(),
             right: Vec::new(),
         }
@@ -175,6 +177,7 @@ impl<T> Stage<T> {
     /// Adds `layer`, or replaces the one with its key, which is returned. Other layers keep their pictures.
     pub fn set_layer(&mut self, mut layer: Layer<T>) -> Option<Layer<T>> {
         layer.visualizer.set_period(self.cadence.period());
+        layer.visualizer.set_volume(self.volume);
         let old = match self.layers.iter_mut().find(|l| l.key == layer.key) {
             Some(existing) => Some(std::mem::replace(existing, layer)),
             None => {
@@ -222,6 +225,17 @@ impl<T> Stage<T> {
     pub fn set_reference_rate(&mut self, rate: Option<f32>) {
         for layer in &mut self.layers {
             layer.visualizer.set_reference_rate(rate);
+        }
+    }
+
+    /// Tells every layer the volume, from 0 to 1.
+    pub fn set_volume(&mut self, volume: f32) {
+        if self.volume == volume {
+            return;
+        }
+        self.volume = volume;
+        for layer in &mut self.layers {
+            layer.visualizer.set_volume(volume);
         }
     }
 

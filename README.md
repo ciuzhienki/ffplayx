@@ -64,6 +64,8 @@ The Visuals menu lets you combine one visual from **Over time** with one from **
 
 **In place** shows what sounds now. Frequency bars (`bars`) spread pitches on a log scale. The persistence spectrum (`persistence`) leaves a phosphor glow in the channel colors of the spectrogram. The vectorscope (`vectorscope`) plots the left channel against the right as a glowing white X-Y trace.
 
+The visuals show the sound before the volume, so a lower volume leaves no empty margin. In the oscilloscope and the vectorscope, full scale reaches the edge of the picture. Louder peaks run off the picture. Turn the volume down to bring them in; the picture shrinks only as far as they need.
+
 The oscilloscope (`waves`) traces 20 ms of sound from left to right. Both channels follow the same rising zero crossing, so a steady note holds still and a delay between the channels stays visible. The traces turn white where they meet and leave a short glow as the sound changes. Try `chroma,waves` to see the waveform over the melody.
 
 <!-- Optional. Cite test results or other evidence under `docs/` to demonstrate the project's advantages. -->

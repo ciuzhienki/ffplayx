@@ -1,4 +1,5 @@
 use super::low_band::LogSpectrum;
+use super::reach::Reach;
 use super::spectrum::color;
 use super::{BarSlice, Cadence, Frame, Rect, Samples, Visualizer};
 
@@ -27,6 +28,7 @@ pub struct Bars {
     bars: Vec<Bar>,
     /// Whether the frame shows `bars`; false after a reset, when everything is drawn.
     painted: bool,
+    reach: Reach,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +91,7 @@ impl Bars {
             spectrum: LogSpectrum::new(),
             bars: Vec::new(),
             painted: false,
+            reach: Reach::default(),
         }
     }
 
@@ -129,10 +132,18 @@ impl Bars {
             self.painted = false;
         }
         let levels = self.spectrum.analyze(samples, height, n as u32);
+        // Levels are the square roots of magnitudes.
+        let gain = self.reach.gain().sqrt();
+        let mut peak: f32 = 0.0;
         for (i, bar) in self.bars.iter_mut().enumerate() {
-            let targets = levels.each_ref().map(|at| at(i).floor().clamp(0.0, TOP));
+            let targets = levels.each_ref().map(|at| {
+                let level = at(i);
+                peak = peak.max(level);
+                (level * gain).floor().clamp(0.0, TOP)
+            });
             Self::settle(bar, targets, step);
         }
+        self.reach.note((peak / TOP).powi(2));
         true
     }
 
@@ -249,6 +260,10 @@ impl Visualizer for Bars {
         self.spectrum.high.set_reference_rate(rate);
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.reach.set_volume(volume);
+    }
+
     fn set_period(&mut self, period: f64) {
         self.cadence.set_period(period);
     }
@@ -307,6 +322,7 @@ impl Visualizer for Bars {
         self.cadence.reset();
         self.bars.clear();
         self.painted = false;
+        self.reach.reset();
     }
 }
 

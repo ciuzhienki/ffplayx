@@ -6,6 +6,8 @@ mod background;
 mod bars;
 mod catch_up;
 mod chroma;
+#[cfg(test)]
+mod clipped;
 mod frame;
 mod history;
 mod low_band;
@@ -13,6 +15,7 @@ mod pacing;
 mod persistence;
 mod phosphor;
 mod rdft;
+mod reach;
 mod reassigned;
 mod spectrum;
 mod stage;
@@ -50,7 +53,7 @@ pub struct BarSlice {
     pub cap_rgb: [u8; 3],
 }
 
-/// Most recent audio samples of each channel, oldest first, in the range [-1, 1].
+/// Most recent audio samples of each channel, oldest first, before the volume. Full scale is 1, which decoded peaks can pass.
 #[derive(Clone, Copy, Debug)]
 pub struct Samples<'a> {
     pub left: &'a [f32],
@@ -120,6 +123,9 @@ pub trait Visualizer {
 
     /// Updates the sample rate the spectrum is drawn for, if supported; `None` uses the rate of the samples.
     fn set_reference_rate(&mut self, _rate: Option<f32>) {}
+
+    /// Tells the volume, from 0 to 1. The samples come from before it; a lower one brings peaks past the edge into the picture, where a visual has such.
+    fn set_volume(&mut self, _volume: f32) {}
 
     /// Sets the seconds of a column, or of a step of bars, as [`Cadence`] gives it once it knows the display; until then, 20 ms.
     fn set_period(&mut self, _period: f64) {}

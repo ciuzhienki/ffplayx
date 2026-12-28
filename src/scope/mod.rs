@@ -6,6 +6,7 @@ mod layer;
 mod schedule;
 use schedule::NextPlan;
 mod tap;
+mod volume;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +22,7 @@ use web_sys::{
 use layer::{Canvas, Layer, Mix, context_2d};
 use schedule::{FrameCallback, Pending, schedule, schedule_immediate, schedule_video_frame};
 use tap::Tap;
+use volume::Volumes;
 
 type EventListener = Closure<dyn FnMut(Event)>;
 
@@ -122,6 +124,7 @@ impl Scope {
             state: RefCell::new(State {
                 tap: Tap::new(media)?,
                 media: media.clone(),
+                volumes: Volumes::default(),
                 stage: Stage::default(),
                 last_time: None,
                 hidden_until: None,
@@ -319,6 +322,7 @@ fn now() -> f64 {
 struct State {
     tap: Tap,
     media: HtmlMediaElement,
+    volumes: Volumes,
     stage: Stage<Canvas>,
     last_time: Option<f64>,
     /// Set once when the last visible window hides, even across track changes.
@@ -369,12 +373,18 @@ impl State {
         self.clock.push(elapsed);
         self.stage.lock(self.clock.frame());
         self.stage.fit(layer::fit);
+        let volume = self.media.volume() as f32;
+        self.volumes.note(now, volume);
+        self.stage.set_volume(volume);
         // FFplay freezes the picture while paused; skip audio reads between columns.
         if playing {
             let sample_rate = self.tap.sample_rate();
-            let tap = &self.tap;
+            let (tap, volumes) = (&self.tap, &self.volumes);
             self.stage.step(elapsed, sample_rate, |len, left, right| {
                 tap.read(len, left, right);
+                for channel in [left, right] {
+                    volumes.undo(now, sample_rate, channel);
+                }
             });
         }
         let mut failure = None;

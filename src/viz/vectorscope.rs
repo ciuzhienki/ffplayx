@@ -1,6 +1,7 @@
 //! The vectorscope: the left channel on the horizontal axis against the right on the vertical, redrawn each period as a glowing white trace after the vectorscope of Academo.
 
 use super::phosphor;
+use super::reach::{Reach, is_past};
 use super::{Cadence, Frame, Rect, Samples, Visualizer};
 
 /// The quietest sample that draws a trace, one step of 16-bit audio, so that digital silence leaves the frame dark.
@@ -29,6 +30,7 @@ pub struct Vectorscope {
     traced: Option<Area>,
     /// What the frame shows.
     shown: Shown,
+    reach: Reach,
 }
 
 /// What the frame of a [`Vectorscope`] shows.
@@ -85,6 +87,7 @@ impl Vectorscope {
             size: (0, 0),
             traced: None,
             shown: Shown::Unknown,
+            reach: Reach::default(),
         }
     }
 
@@ -328,7 +331,11 @@ impl Vectorscope {
         }
 
         let middle = ((size.0 - 1) as f32 / 2.0, (size.1 - 1) as f32 / 2.0);
+        self.reach.note_samples([left, right]);
+        let gain = self.reach.gain();
         let radius = (size.0.min(size.1) - 1) as f32 / 2.0;
+        // Both samples clipped on the same side, between which a line would run along the edge.
+        let flat = |a: f32, b: f32| is_past(a) && is_past(b) && a.signum() == b.signum();
         let mut prev: Option<(f32, f32)> = None;
         let mut isolated: Option<(f32, f32)> = None;
         for (&l, &r) in left.iter().zip(right) {
@@ -339,12 +346,15 @@ impl Vectorscope {
                 prev = None;
                 continue;
             };
-            let to = (middle.0 + x * radius, middle.1 - y * radius);
+            let to = (x * gain, y * gain);
+            let place = |(x, y): (f32, f32)| (middle.0 + x * radius, middle.1 - y * radius);
             if let Some(from) = prev {
-                self.trace_segment(from, to, size);
+                if !flat(from.0, to.0) && !flat(from.1, to.1) {
+                    self.trace_segment(place(from), place(to), size);
+                }
                 isolated = None;
             } else {
-                isolated = Some(to);
+                isolated = Some(place(to));
             }
             prev = Some(to);
         }
@@ -424,6 +434,10 @@ impl Visualizer for Vectorscope {
         self.cadence.advance(elapsed);
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.reach.set_volume(volume);
+    }
+
     fn set_period(&mut self, period: f64) {
         self.cadence.set_period(period);
     }
@@ -431,6 +445,7 @@ impl Visualizer for Vectorscope {
     fn reset(&mut self) {
         self.cadence.reset();
         self.shown = Shown::Unknown;
+        self.reach.reset();
     }
 }
 

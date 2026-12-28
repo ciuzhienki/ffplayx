@@ -44,9 +44,10 @@ fn levels_rise_in_decibels() {
     assert!((step(25.5) - 40.0).abs() < 1e-3);
     assert!((step(255.0 / 10f32.sqrt()) - 20.0).abs() < 1e-3);
     // The bottom lies 96 dB below the top, 78 dB below level 255.
-    assert_eq!(Persistence::row(2.0, height), None);
+    // Past the edges, the trace goes on out of the picture.
+    assert!(Persistence::row(2.0, height).unwrap() < 0.0);
     assert_eq!(Persistence::row(0.0, height), None);
-    assert_eq!(Persistence::row(1e6, height), Some(96.0));
+    assert!(Persistence::row(1e6, height).unwrap() > 96.0);
 }
 
 #[test]
@@ -374,4 +375,25 @@ fn sparse_traces_upload_the_lit_runs_and_clear_them_after_fading() {
     }
     screen.paint(&mut frame);
     assert!(frame.take_dirty().is_empty());
+}
+
+#[test]
+fn a_trace_past_an_edge_leaves_the_picture_without_a_line_along_it() {
+    for level in [1e6, 1e-3] {
+        let mut screen = Phosphor::default();
+        screen.fit(3, 97);
+        // The middle column is in the picture, its neighbors far past the edge.
+        Persistence::trace(
+            &mut screen,
+            0,
+            (3, 97),
+            |x| if x == 1 { 255.0 } else { level },
+        );
+        let glow = screen.channel(0);
+        let lit = |x: usize| glow.iter().skip(x).step_by(3).filter(|&&g| g > 0.0).count();
+        assert_eq!(lit(0), 0);
+        // The line reaches the edge on the way in and out.
+        let edge = if level > 255.0 { 0 } else { 96 };
+        assert!(glow[3 * edge + 1] > 0.0 && glow[3 * edge + 2] > 0.0);
+    }
 }

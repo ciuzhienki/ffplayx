@@ -144,6 +144,12 @@ impl VisualHost {
         }
     }
 
+    pub(crate) fn set_volume(&self, volume: f32) {
+        if let Ok(mut state) = self.layers.lock() {
+            state.stage.set_volume(volume.clamp(0.0, 1.0));
+        }
+    }
+
     fn now_ms(&self) -> u64 {
         self.origin.elapsed().as_millis() as u64
     }
