@@ -695,9 +695,6 @@ await sleep(1500);
 	await click(".visual-menu .item.stereo");
 	await sleep(500);
 	keys.stereo = await layer("stereo");
-	keys.balanceLabels = await evaluate(
-		`document.querySelector(".balance-labels")?.textContent`,
-	);
 	keys.stereoSaved = await evaluate(`localStorage.getItem("ffplayx.visuals")`);
 	await click(".visual-menu .item.chroma");
 	await sleep(500);
@@ -1820,12 +1817,11 @@ check(
 		keys.waves.width <= 960 &&
 		keys.stereoSaved === "stereo,waves" &&
 		keys.stereo.lit > 0 &&
-		keys.balanceLabels === "LCR" &&
 		keys.chromaSaved === "chroma,waves" &&
 		keys.chroma.lit > 0 &&
 		keys.pitches === 12 &&
 		keys.swapBack === "spectrogram",
-	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope, keys.waves, keys.stereo, keys.stereoSaved, keys.balanceLabels, keys.chroma, keys.chromaSaved, keys.pitches])}`,
+	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope, keys.waves, keys.stereo, keys.stereoSaved, keys.chroma, keys.chromaSaved, keys.pitches])}`,
 );
 check(
 	keys.vKept[0] === keys.vKept[1],

@@ -261,15 +261,8 @@ pub(crate) fn App() -> Element {
                                 }
                             })
                     }
-                    if loaded && visuals.contains(&Visual::Stereo) {
-                        div { class: "axis-labels balance-labels", "aria-hidden": "true",
-                            span { "L" }
-                            span { "C" }
-                            span { "R" }
-                        }
-                    }
                     if loaded && visuals.contains(&Visual::Chroma) {
-                        div { class: "axis-labels pitch-labels", "aria-hidden": "true",
+                        div { class: "pitch-labels", "aria-hidden": "true",
                             for note in ["B", "A♯", "A", "G♯", "G", "F♯", "F", "E", "D♯", "D", "C♯", "C"] {
                                 span { "{note}" }
                             }

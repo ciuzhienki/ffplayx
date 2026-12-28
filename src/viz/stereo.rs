@@ -46,8 +46,8 @@ impl Stereo {
             if !((l + r).is_finite() && l + r > 0.0) {
                 continue;
             }
-            // The two ends line up with the L and R marks at 6% and 94%.
-            let pos = (0.06 + 0.88 * r / (l + r)) * height as f32 - 0.5;
+            // A sound on one side alone lies on the first or last row, so the picture has no empty band there.
+            let pos = r / (l + r) * (height - 1) as f32;
             let row = pos.round() as i32;
             let d = pos - row as f32;
             for (i, weight) in [
@@ -145,9 +145,9 @@ mod tests {
             sample_rate,
         };
         stereo.draw(separate, 0.02, &mut frame);
-        let [r, g, _] = frame.get(0, 18);
+        let [r, g, _] = frame.get(0, 0);
         assert!(r > 200 && g < r / 2);
-        let [r, g, _] = frame.get(0, 282);
+        let [r, g, _] = frame.get(0, 300);
         assert!(g > 200 && r < g / 2);
         assert!(frame.get(0, 150)[0] < 5);
 
@@ -159,8 +159,8 @@ mod tests {
         stereo.draw(shared, 0.02, &mut frame);
         let [r, g, b] = frame.get(1, 150);
         assert!(r > 200 && g == r && b == r);
-        assert_eq!(frame.get(1, 18), [0; 3]);
-        assert_eq!(frame.get(1, 282), [0; 3]);
+        assert_eq!(frame.get(1, 0), [0; 3]);
+        assert_eq!(frame.get(1, 300), [0; 3]);
         stereo.reset();
         stereo.draw(
             Samples {
@@ -171,7 +171,7 @@ mod tests {
             0.02,
             &mut frame,
         );
-        assert_eq!(frame.get(0, 18), [0; 3]);
+        assert_eq!(frame.get(0, 0), [0; 3]);
     }
 
     #[test]
@@ -195,7 +195,7 @@ mod tests {
             &mut frame,
         );
         // Right power is one fifth of the total.
-        let expected = (0.06 + 0.88 * 0.2) * height as f32 - 0.5;
+        let expected = 0.2 * (height - 1) as f32;
         for x in 0..4 {
             let lit: Vec<_> = (0..height).filter(|&y| frame.get(x, y)[0] > 0).collect();
             assert!(!lit.is_empty() && lit.len() <= 3, "{lit:?}");
