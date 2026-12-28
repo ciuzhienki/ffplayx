@@ -2,53 +2,109 @@
 # TEMPLATE MANAGED
 # Formats the Rust code with cargo fmt, which takes packages rather than files. With LS_FILES=staged, which the pre-commit hook sets, it formats only the staged files: the others get back what cargo fmt changes in them, and when cargo fmt fails, as on a syntax error in one of the others, rustfmt formats each staged file of a package on its own.
 #
-# usage: [LS_FILES=staged] fmt/rust
+# usage: [LS_FILES=staged] fmt/rust [<workspace>...]
+#   workspace  directory of a Cargo workspace, relative to the project root (default: .)
 set -euo pipefail
 
 # The script that prints a line in the format of the logs, found before any cd.
 LOG=$(cd "$(dirname "$0")/.." && pwd)/log
 log() { "$LOG" "$1" fmt/rust "$2"; }
 cd "$(dirname "$0")/../.."
-# Not --all, which also formats path dependencies, such as a local crate patched in.
-[[ ${LS_FILES:-} == staged ]] || exec cargo fmt
 
 root=$(pwd -P)
-staged=$(scripts/ls-files '*.rs' | while IFS= read -r -d '' file; do printf '%s\n' "$root/$file"; done)
-[[ -n $staged ]] || exit 0
-
-tmp=$(mktemp -d)
-# cargo fmt names each file that it would change by its absolute path.
-(cargo fmt -- --check -l 2>/dev/null || true) | grep -vxF -f <(printf '%s\n' "$staged") >"$tmp/outside" || true
-# shellcheck disable=SC2329 # The trap calls it.
-restore() {
-  local n=0 file
-  while IFS= read -r file; do
-    n=$((n + 1))
-    [[ ! -f $tmp/$n ]] || cp -p "$tmp/$n" "$file"
-  done <"$tmp/outside"
-  rm -rf "$tmp"
-}
-trap restore EXIT
-n=0
-while IFS= read -r file; do
-  n=$((n + 1))
-  cp -p "$file" "$tmp/$n"
-done <"$tmp/outside"
-if cargo fmt 2>/dev/null; then
-  exit
+workspaces=()
+if (($#)); then
+  # Check the whole list before writing anything. Skip the same directories as the other formatters.
+  manifests=$(LS_FILES='' scripts/ls-files 'Cargo.toml' '*/Cargo.toml' | while IFS= read -r -d '' file; do printf '%s\n' "$root/$file"; done)
+  for arg in "$@"; do
+    if [[ -z $arg || $arg == /* ]] || ! dir=$(cd -- "$root/$arg" && pwd -P) ||
+      [[ $dir/ != "$root/"* || -L $dir/Cargo.toml ]] ||
+      ! grep -qxF -- "$dir/Cargo.toml" <<<"$manifests"; then
+      log E "expected a project workspace with a Cargo.toml, got '$arg'"
+      exit 1
+    fi
+    for existing in "${workspaces[@]}"; do
+      [[ $existing != "$dir" ]] || continue 2
+    done
+    workspaces+=("$dir")
+  done
+else
+  workspaces=("$root")
 fi
 
-metadata=$(cargo metadata --no-deps --offline --format-version 1)
-status=0
-while IFS= read -r file; do
-  # The edition is that of the package in the nearest directory above the file.
-  edition=$(jq -r --arg file "$file" '[.packages[] | {dir: (.manifest_path | rtrimstr("Cargo.toml")), edition} | select(.dir as $dir | $file | startswith($dir))] | max_by(.dir | length) | .edition // empty' <<<"$metadata")
-  [[ -n $edition ]] || continue
-  if ! (cd "$(dirname "$file")" && rustfmt --edition "$edition" <"$file" >"$tmp/formatted"); then
-    log E "${file#"$root"/} has a syntax error"
-    status=1
-  elif ! cmp -s "$tmp/formatted" "$file"; then
-    cat "$tmp/formatted" >"$file"
+if [[ ${LS_FILES:-} == staged ]]; then
+  staged=$(scripts/ls-files '*.rs' | while IFS= read -r -d '' file; do printf '%s\n' "$root/$file"; done)
+  [[ -n $staged ]] || exit 0
+fi
+
+# Run each restore trap in its own directory. A file belongs to the most specific workspace listed.
+format_workspace() (
+  cd "$1"
+  if [[ ${LS_FILES:-} == staged ]]; then
+    staged=$(while IFS= read -r file; do
+      owner=
+      for dir in "${workspaces[@]}"; do
+        if [[ $file == "$dir/"* && ${#dir} -gt ${#owner} ]]; then
+          owner=$dir
+        fi
+      done
+      if [[ $owner == "$1" ]]; then
+        printf '%s\n' "$file"
+      fi
+    done <<<"$staged")
+    [[ -n $staged ]] || exit 0
   fi
-done <<<"$staged"
-exit "$status"
+
+  # Name only the member packages. --all would also format local path dependencies.
+  packages=()
+  metadata=
+  if (($2)); then
+    metadata=$(cargo metadata --no-deps --offline --format-version 1)
+    names=$(jq -r '.packages[].name' <<<"$metadata")
+    while IFS= read -r name; do
+      packages+=(-p "$name")
+    done <<<"$names"
+  fi
+  [[ ${LS_FILES:-} == staged ]] || exec cargo fmt "${packages[@]}"
+
+  tmp=$(mktemp -d)
+  # cargo fmt names each file that it would change by its absolute path.
+  (cargo fmt "${packages[@]}" -- --check -l 2>/dev/null || true) | grep -vxF -f <(printf '%s\n' "$staged") >"$tmp/outside" || true
+  # shellcheck disable=SC2329 # The trap calls it.
+  restore() {
+    local n=0 file
+    while IFS= read -r file; do
+      n=$((n + 1))
+      [[ ! -f $tmp/$n ]] || cp -p "$tmp/$n" "$file"
+    done <"$tmp/outside"
+    rm -rf "$tmp"
+  }
+  trap restore EXIT
+  n=0
+  while IFS= read -r file; do
+    n=$((n + 1))
+    cp -p "$file" "$tmp/$n"
+  done <"$tmp/outside"
+  if cargo fmt "${packages[@]}" 2>/dev/null; then
+    exit
+  fi
+
+  metadata=${metadata:-$(cargo metadata --no-deps --offline --format-version 1)}
+  status=0
+  while IFS= read -r file; do
+    # The edition is that of the package in the nearest directory above the file.
+    edition=$(jq -r --arg file "$file" '[.packages[] | {dir: (.manifest_path | rtrimstr("Cargo.toml")), edition} | select(.dir as $dir | $file | startswith($dir))] | max_by(.dir | length) | .edition // empty' <<<"$metadata")
+    [[ -n $edition ]] || continue
+    if ! (cd "$(dirname "$file")" && rustfmt --edition "$edition" <"$file" >"$tmp/formatted"); then
+      log E "${file#"$root"/} has a syntax error"
+      status=1
+    elif ! cmp -s "$tmp/formatted" "$file"; then
+      cat "$tmp/formatted" >"$file"
+    fi
+  done <<<"$staged"
+  exit "$status"
+)
+
+for dir in "${workspaces[@]}"; do
+  format_workspace "$dir" "$#"
+done
