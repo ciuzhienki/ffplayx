@@ -64,6 +64,7 @@
 	"Reassigned spectrogram": "重排频谱图",
 	"Stereo field": "声场图",
 	"Chromagram": "音级谱",
+	"Stereo envelope": "双声道动态包络",
 	"Persistence spectrum": "余辉频谱",
 	"Vectorscope": "矢量示波器",
 	"Oscilloscope": "示波器",

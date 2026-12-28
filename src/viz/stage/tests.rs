@@ -285,7 +285,7 @@ fn catch_up_takes_each_layers_newest_samples_from_a_larger_window() {
 
 #[test]
 fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
-    use crate::viz::{Chroma, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves};
+    use crate::viz::{Chroma, Envelope, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves};
 
     fn setup() -> Stage<()> {
         let mut stage = Stage::default();
@@ -296,6 +296,7 @@ fn catching_up_matches_four_presentations_and_uploads_only_the_final_trace() {
         stage.set_layer(Layer::new("stereo", 4, Box::new(Stereo::new()), ()));
         stage.set_layer(Layer::new("chroma", 5, Box::new(Chroma::new()), ()));
         stage.set_layer(Layer::new("reassigned", 6, Box::new(Reassigned::new()), ()));
+        stage.set_layer(Layer::new("envelope", 7, Box::new(Envelope::new()), ()));
         stage.fit(|layer| layer.fit(129, 73));
         stage
     }
@@ -356,10 +357,13 @@ fn dark_rows(mut visual: Box<dyn Visualizer + Send>, peak: f32, volume: f32) -> 
 
 #[test]
 fn a_lower_volume_brings_peaks_past_the_edge_into_the_picture_and_leaves_no_margin() {
-    use crate::viz::{Bars, Persistence, Vectorscope, Waves};
+    use crate::viz::{Bars, Envelope, Persistence, Vectorscope, Waves};
 
-    let amplitudes: [fn() -> Box<dyn Visualizer + Send>; 2] =
-        [|| Box::new(Vectorscope::new()), || Box::new(Waves::new())];
+    let amplitudes: [fn() -> Box<dyn Visualizer + Send>; 3] = [
+        || Box::new(Envelope::new()),
+        || Box::new(Vectorscope::new()),
+        || Box::new(Waves::new()),
+    ];
     for create in amplitudes {
         // Sound within full scale looks the same at every volume, and fills the picture.
         for volume in [1.0, 0.5, 0.0] {
@@ -381,7 +385,7 @@ fn a_lower_volume_brings_peaks_past_the_edge_into_the_picture_and_leaves_no_marg
 #[test]
 fn a_master_clipped_at_full_scale_reaches_the_edge_at_every_volume() {
     use crate::viz::clipped::clipped_master;
-    use crate::viz::{Vectorscope, Waves};
+    use crate::viz::{Envelope, Vectorscope, Waves};
 
     let rate = 8000.0;
     let [left, right] = clipped_master(rate, 6.0);
@@ -390,8 +394,11 @@ fn a_master_clipped_at_full_scale_reaches_the_edge_at_every_volume() {
         .filter(|w| w.iter().all(|s| s.abs() == 1.0));
     assert!(flat.count() > 100);
 
-    let visuals: [fn() -> Box<dyn Visualizer + Send>; 2] =
-        [|| Box::new(Vectorscope::new()), || Box::new(Waves::new())];
+    let visuals: [fn() -> Box<dyn Visualizer + Send>; 3] = [
+        || Box::new(Envelope::new()),
+        || Box::new(Vectorscope::new()),
+        || Box::new(Waves::new()),
+    ];
     for create in visuals {
         let [full, half, none] = [1.0, 0.5, 0.0].map(|volume| {
             let mut visual = create();

@@ -16,7 +16,8 @@ options:
   -s SPEED      playback speed, from 0.1 to 16
   -v VOLUME     volume percentage, from 0 to 100
   -r MODE       repeat mode: off, all, or one
-  -V VISUALS    at most one of spectrogram, reassigned, stereo, chroma
+  -V VISUALS    at most one of spectrogram, reassigned, stereo, chroma,
+                envelope
                 and one of bars, persistence, vectorscope, waves
                 e.g. chroma,waves or none
   -S            shuffle playback order

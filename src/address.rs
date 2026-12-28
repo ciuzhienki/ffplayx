@@ -213,7 +213,7 @@ fn parse_time(text: &str) -> Option<f64> {
     seconds.is_finite().then_some(seconds)
 }
 
-/// Reads visuals strictly: `none`, or a comma-separated list of at most one of `spectrogram`, `reassigned`, `stereo`, and `chroma` and at most one of `bars`, `persistence`, `vectorscope`, and `waves`.
+/// Reads visuals strictly: `none`, or a comma-separated list of at most one of `spectrogram`, `reassigned`, `stereo`, `chroma`, and `envelope` and at most one of `bars`, `persistence`, `vectorscope`, and `waves`.
 fn parse_visuals(text: &str) -> Option<Visuals> {
     let text = text.trim();
     if text == "none" {
@@ -288,6 +288,10 @@ mod tests {
             parse_visuals("stereo,bars"),
             Some(Visuals::parse("stereo,bars"))
         );
+        assert_eq!(
+            parse_visuals("envelope,waves"),
+            Some(Visuals::parse("envelope,waves"))
+        );
         assert_eq!(parse_visuals("waves"), Some(Visuals::parse("waves")));
         assert_eq!(
             parse_visuals("waves,spectrogram"),
@@ -296,6 +300,7 @@ mod tests {
         for text in [
             "",
             "stereo,chroma",
+            "envelope,chroma",
             "spectrogram,stereo",
             "reassigned,chroma",
             "waves:log",

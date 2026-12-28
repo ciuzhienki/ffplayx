@@ -1,13 +1,13 @@
 //! Renders what a visual draws for a PCM file, as a binary PPM on stdout: by default what `ffplay -showmode rdft` draws.
 //!
-//! Usage: `render <pcm> <width> <height> [start-seconds] [visual]`, where `<pcm>` is 44.1 kHz stereo s16le, for example from `ffmpeg -i in.m4a -af aformat=sample_rates=44100:channel_layouts=stereo -f s16le out.pcm`, and `<visual>` is `spectrogram`, `reassigned`, `stereo`, `chroma`, `bars`, `persistence`, `vectorscope`, or `waves`. The picture is what shows after as many columns as the width, one every 20 ms, and a picture that a visual draws smaller is as it draws it.
+//! Usage: `render <pcm> <width> <height> [start-seconds] [visual]`, where `<pcm>` is 44.1 kHz stereo s16le, for example from `ffmpeg -i in.m4a -af aformat=sample_rates=44100:channel_layouts=stereo -f s16le out.pcm`, and `<visual>` is `spectrogram`, `reassigned`, `stereo`, `chroma`, `envelope`, `bars`, `persistence`, `vectorscope`, or `waves`. The picture is what shows after as many columns as the width, one every 20 ms, and a picture that a visual draws smaller is as it draws it.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use ffplayx::viz::{
-    Bars, Chroma, Frame, Persistence, Rdft, Reassigned, Samples, Stereo, Vectorscope, Visualizer,
-    Waves,
+    Bars, Chroma, Envelope, Frame, Persistence, Rdft, Reassigned, Samples, Stereo, Vectorscope,
+    Visualizer, Waves,
 };
 
 const SAMPLE_RATE: f32 = 44100.0;
@@ -42,6 +42,7 @@ fn run() -> Result<(), String> {
         Some("reassigned") => Box::new(Reassigned::new()),
         Some("stereo") => Box::new(Stereo::new()),
         Some("chroma") => Box::new(Chroma::new()),
+        Some("envelope") => Box::new(Envelope::new()),
         Some("bars") => Box::new(Bars::new()),
         Some("persistence") => Box::new(Persistence::new()),
         Some("vectorscope") => Box::new(Vectorscope::new()),

@@ -1,4 +1,4 @@
-//! A shared time axis for the stereo field and the chromagram.
+//! A shared time axis for the stereo field, chromagram, and envelope.
 
 use super::{Cadence, Frame, Rect};
 

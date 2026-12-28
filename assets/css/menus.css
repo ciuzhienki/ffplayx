@@ -1,5 +1,11 @@
 .popup.visual-menu {
 	max-height: calc(100vh - var(--bar-height) - 32px);
+
+	@media (max-height: 600px) {
+		& .item {
+			padding-block: 5px;
+		}
+	}
 }
 
 /* A group of visuals; not `.group`, the class of the groups of buttons in the bar, which centers them. */

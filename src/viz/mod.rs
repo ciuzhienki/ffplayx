@@ -8,6 +8,7 @@ mod catch_up;
 mod chroma;
 #[cfg(test)]
 mod clipped;
+mod envelope;
 mod frame;
 mod history;
 mod low_band;
@@ -28,6 +29,7 @@ pub(crate) use background::draw_until_ms;
 pub use bars::Bars;
 pub use catch_up::CatchUp;
 pub use chroma::Chroma;
+pub use envelope::Envelope;
 pub use frame::{Blend, Frame, Rect, brightness_to_alpha};
 pub use pacing::{Cadence, FrameClock, frames_per_column, wait_ms_until};
 pub use persistence::Persistence;

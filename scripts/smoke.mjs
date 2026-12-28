@@ -703,6 +703,12 @@ await sleep(1500);
 	keys.pitches = await evaluate(
 		`document.querySelectorAll(".pitch-labels span").length`,
 	);
+	await click(".visual-menu .item.envelope");
+	await sleep(500);
+	keys.envelope = await layer("envelope");
+	keys.envelope.saved = await evaluate(
+		`localStorage.getItem("ffplayx.visuals")`,
+	);
 	await click(".visual-menu .item.spectrogram");
 	await click(".visual-menu .item.waves");
 	await click('button[aria-label="Visuals"]');
@@ -1822,6 +1828,10 @@ check(
 		keys.pitches === 12 &&
 		keys.swapBack === "spectrogram",
 	`other visuals: saved ${keys.swapSaved} then ${keys.pairSaved} then ${keys.swapBack}, ${JSON.stringify([keys.reassigned, keys.persistence, keys.persistenceBox, keys.vectorscope, keys.waves, keys.stereo, keys.stereoSaved, keys.chroma, keys.chromaSaved, keys.pitches])}`,
+);
+check(
+	keys.envelope.lit > 0 && keys.envelope.saved === "envelope,waves",
+	`envelope: ${JSON.stringify(keys.envelope)}`,
 );
 check(
 	keys.vKept[0] === keys.vKept[1],

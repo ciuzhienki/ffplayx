@@ -174,7 +174,7 @@ fn a_visual_takes_the_place_of_the_other_of_its_group() {
         lines.iter().any(|l| l.starts_with("a trace every "))
             && !lines.iter().any(|l| l.starts_with("spectrum of "))
     });
-    for visual in [Visual::Stereo, Visual::Chroma] {
+    for visual in [Visual::Stereo, Visual::Chroma, Visual::Envelope] {
         h.act(|p| p.click_visual(visual));
         h.run_until("history below the oscilloscope", |p| {
             draw(p);

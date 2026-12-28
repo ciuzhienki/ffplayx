@@ -43,6 +43,7 @@ pub enum Visual {
     Reassigned,
     Stereo,
     Chroma,
+    Envelope,
     Bars,
     Persistence,
     Vectorscope,
@@ -51,11 +52,12 @@ pub enum Visual {
 
 impl Visual {
     /// All modes, by group, bottom group first.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Spectrogram,
         Self::Reassigned,
         Self::Stereo,
         Self::Chroma,
+        Self::Envelope,
         Self::Bars,
         Self::Persistence,
         Self::Vectorscope,
@@ -69,6 +71,7 @@ impl Visual {
             Self::Reassigned => "reassigned",
             Self::Stereo => "stereo",
             Self::Chroma => "chroma",
+            Self::Envelope => "envelope",
             Self::Bars => "bars",
             Self::Persistence => "persistence",
             Self::Vectorscope => "vectorscope",
@@ -83,6 +86,7 @@ impl Visual {
             Self::Reassigned => t!("Reassigned spectrogram"),
             Self::Stereo => t!("Stereo field"),
             Self::Chroma => t!("Chromagram"),
+            Self::Envelope => t!("Stereo envelope"),
             Self::Bars => t!("Bars"),
             Self::Persistence => t!("Persistence spectrum"),
             Self::Vectorscope => t!("Vectorscope"),
@@ -92,7 +96,9 @@ impl Visual {
 
     pub fn group(self) -> Group {
         match self {
-            Self::Spectrogram | Self::Reassigned | Self::Stereo | Self::Chroma => Group::OverTime,
+            Self::Spectrogram | Self::Reassigned | Self::Stereo | Self::Chroma | Self::Envelope => {
+                Group::OverTime
+            }
             Self::Bars | Self::Persistence | Self::Vectorscope | Self::Waves => Group::InPlace,
         }
     }

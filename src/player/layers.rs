@@ -9,7 +9,9 @@ use super::storage::{VISUALS_KEY, VISUALS_ON_VIDEOS_KEY};
 #[cfg(feature = "web")]
 use crate::i18n::t;
 use crate::visual::{Visual, Visuals};
-use crate::viz::{self, Bars, Chroma, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves};
+use crate::viz::{
+    self, Bars, Chroma, Envelope, Persistence, Rdft, Reassigned, Stereo, Vectorscope, Waves,
+};
 
 /// The highest sample rate the spectrum is drawn for. Audio at a higher rate, such as 96 kHz, shows up to 24 kHz, as the octave above hearing would take half the picture.
 const MAX_REFERENCE_RATE: u32 = 48_000;
@@ -194,6 +196,7 @@ fn visualizer(
         Visual::Reassigned => Box::new(Reassigned::new().with_reference_height(reference_height)),
         Visual::Stereo => Box::new(Stereo::new()),
         Visual::Chroma => Box::new(Chroma::new()),
+        Visual::Envelope => Box::new(Envelope::new()),
         Visual::Bars => Box::new(Bars::new().with_reference_height(reference_height)),
         Visual::Persistence => Box::new(Persistence::new().with_reference_height(reference_height)),
         Visual::Vectorscope => Box::new(Vectorscope::new()),
