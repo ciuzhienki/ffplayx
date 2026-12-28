@@ -21,7 +21,7 @@ FFplayx rests on three ideas:
 
 <!-- Optional. Major platform constraints. -->
 
-The web app runs in any current browser and keeps every file on your device. It works on phones and tablets too, but its layout and touch controls are not yet tuned for them. The desktop app runs on Linux and Windows, in the packages of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
+The web app needs a browser with WebAssembly SIMD support for audio analysis. It keeps every file on your device. It works on phones and tablets too, but its layout and touch controls are not yet tuned for them. The desktop app runs on Linux and Windows, in the packages of [`ffplayx-packaging`](https://github.com/ciuzhienki/ffplayx-packaging).
 
 ## Table of Contents
 

@@ -107,7 +107,8 @@ pub(super) struct LowBand {
     planner: RealFftPlanner<f32>,
     fft: Option<Arc<dyn RealToComplex<f32>>>,
     layout: Option<Layout>,
-    decimator: Decimator,
+    // Each filter reuses the overlap with the previous window of the same channel.
+    decimators: [Decimator; 2],
     weights: Vec<f64>,
     input: Vec<f32>,
     spectrum: Vec<Complex<f32>>,
@@ -121,7 +122,7 @@ impl LowBand {
             planner: RealFftPlanner::new(),
             fft: None,
             layout: None,
-            decimator: Decimator::default(),
+            decimators: Default::default(),
             weights: Vec::new(),
             input: Vec::new(),
             spectrum: Vec::new(),
@@ -159,12 +160,23 @@ impl LowBand {
         let w = weight(ref_bins, layout.decimated_len);
 
         let mono = samples.left == samples.right;
-        for (ch, channel) in [samples.left, samples.right]
-            .into_iter()
+        for ((decimator, channel), levels) in self
+            .decimators
+            .iter_mut()
+            .zip([samples.left, samples.right])
+            .zip(&mut self.levels)
             .take(if mono { 1 } else { 2 })
-            .enumerate()
         {
-            self.fill_input(channel, layout);
+            // Web Audio advances in blocks that often line up with the filter grid.
+            // The desktop tap follows the presentation clock down to individual samples.
+            let filtered = decimator.filter(channel, layout, cfg!(feature = "web"));
+            for ((slot, &weight), &sample) in self.input.iter_mut().zip(&self.weights).zip(filtered)
+            {
+                *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
+            }
+            if let Some(rest) = self.input.get_mut(layout.decimated_len..) {
+                rest.fill(0.0);
+            }
             if fft
                 .process_with_scratch(&mut self.input, &mut self.spectrum, &mut self.scratch)
                 .is_err()
@@ -172,15 +184,14 @@ impl LowBand {
                 debug_assert!(false, "low-band buffers come from the same plan");
                 self.spectrum.fill(Complex::default());
             }
-            if let Some(levels) = self.levels.get_mut(ch) {
-                levels.clear();
-                levels.extend(
-                    self.spectrum
-                        .iter()
-                        .take(needed)
-                        .map(|&bin| level(bin, w) as f32),
-                );
-            }
+
+            levels.clear();
+            levels.extend(
+                self.spectrum
+                    .iter()
+                    .take(needed)
+                    .map(|&bin| level(bin, w) as f32),
+            );
         }
         if mono {
             let [left, right] = &mut self.levels;
@@ -208,16 +219,6 @@ impl LowBand {
         self.weights = welch(layout.decimated_len);
         fft
     }
-
-    fn fill_input(&mut self, channel: &[f32], layout: Layout) {
-        let samples = self.decimator.samples(channel, layout);
-        for ((slot, &weight), &sample) in self.input.iter_mut().zip(&self.weights).zip(samples) {
-            *slot = (f64::from(sample * SAMPLE_SCALE) * weight) as f32;
-        }
-        if let Some(rest) = self.input.get_mut(layout.decimated_len..) {
-            rest.fill(0.0);
-        }
-    }
 }
 
 /// Low-pass filter before taking every nth sample. The two ends allow for half the filter each, so the center of the result matches the center of the input.
@@ -230,10 +231,6 @@ pub(super) struct Decimator {
 }
 
 impl Decimator {
-    pub fn samples<'a>(&'a mut self, channel: &'a [f32], layout: Layout) -> &'a [f32] {
-        self.filter(channel, layout, false)
-    }
-
     /// Keep each channel's previous input to find the actual step, even when playback timing varies.
     pub fn sliding_samples<'a>(&'a mut self, channel: &'a [f32], layout: Layout) -> &'a [f32] {
         self.filter(channel, layout, true)
@@ -437,6 +434,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bass_levels_match_fresh_windows_across_mono_stereo_and_rate_changes() {
+        let mut low = LowBand::new();
+        for rate in [48_000.0, 44_100.0, 48_000.0] {
+            let len = LowBand::window_len(rate);
+            let tone = |hz: f32| {
+                (0..len + 3200)
+                    .map(|i| (std::f32::consts::TAU * hz * i as f32 / rate).sin())
+                    .collect::<Vec<_>>()
+            };
+            let (left, right) = (tone(71.0), tone(124.0));
+            for start in [0, 768, 1536, 2304, 3101, 0] {
+                let second = if start == 1536 { &left } else { &right };
+                let samples = Samples {
+                    left: &left[start..start + len],
+                    right: &second[start..start + len],
+                    sample_rate: rate,
+                };
+                assert_eq!(
+                    low.analyze(samples, 1080),
+                    LowBand::new().analyze(samples, 1080),
+                    "at {start} samples, {rate} Hz"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reuse_matches_filtering_from_scratch_even_after_an_unexpected_step() {
         let layout = Layout::new(48_000.0, 1280);
         let mut signal: Vec<_> = (0..layout.input_len + 5000)
@@ -453,7 +477,7 @@ mod tests {
             assert!(
                 equal_samples(
                     sliding.sliding_samples(source, layout),
-                    fresh.samples(source, layout)
+                    fresh.filter(source, layout, false)
                 ),
                 "start {start}"
             );

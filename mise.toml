@@ -9,7 +9,7 @@
 "cargo:dioxus-cli" = "0.7"
 
 [env]
-# WebAssembly SIMD, so that LLVM turns the per-pixel loops into SIMD code, for about 65 kB more; the web app then needs a browser with it, such as Chrome 91, Firefox 89, or Safari 16.4 and later. `dx` passes the variable on to `cargo`. The SIMD FFT of `rustfft` (`wasm_simd`) is left out: it adds 300 kB for a few small transforms a frame.
+# WebAssembly SIMD, so that LLVM turns the per-pixel loops into SIMD code, for about 65 kB more; the web app then needs a browser with it, such as Chrome 91, Firefox 89, or Safari 16.4 and later. `dx` passes the variable on to `cargo`. The `web` feature in `Cargo.toml` turns on the SIMD FFT of `rustfft` as well.
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = "-C target-feature=+simd128"
 
 [vars]

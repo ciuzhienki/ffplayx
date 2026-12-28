@@ -139,6 +139,8 @@ dioxus-interpreter-js = "0.7"
 default = ["web"]
 web = [
   "dioxus/web",
+  # The stereo field runs an FFT 14 times per step at 1920 pixels wide. SIMD adds about 300 kB to the Wasm module.
+  "realfft/wasm_simd",
   "wording/web",
   "dep:futures-channel",
   "dep:js-sys",
